@@ -410,6 +410,19 @@ function initCanvasExtraEndpoints(ctx, webServer) {
   // ⚠️ 这个名单是服务端常量，新增一项需要重启 dsh web 才认得出该端点。
   // ⚠️ docdrop.js / doclink.js 于 2026-10-11 随画布面板一起删除（面板专属 ✗）。
   // ⚠️ doc-model.js 于 2026-10-15 加入（A4：按块转换要用它 ✓ 必须排在 viewer-md 之前 ✓）
+  // ⚠️ UI 话布（2026-11-02）：独立模块，放在 lib/ui/ 子目录 ✓
+  //   与上面那批（lib/ 根）分开 ✓ 路由也独立 ✓ 互不影响 ✓
+  ;['ui/ui-canvas.js'].forEach(function (sub) {
+    var routeName = sub.split('/').pop()
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/' + routeName, handler: async (req, res) => {
+      try {
+        const srcPath = new URL('../lib/' + sub, import.meta.url)
+        const src = nodefs.readFileSync(srcPath, 'utf8')
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' })
+        res.end(src)
+      } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+    }}))
+  })
   ;['ccv-logic.js', 'doc-model.js', 'selref.js', 'viewer-md.js'].forEach(function (modFile) {
     ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/' + modFile, handler: async (req, res) => {
       try {

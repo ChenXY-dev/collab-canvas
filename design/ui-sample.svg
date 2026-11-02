@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="660" viewBox="0 0 680 660" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4c8dff"/><stop offset="1" stop-color="#3a6fd8"/>
+    </linearGradient>
+    <filter id="sh" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect width="680" height="660" fill="#101114"/>
+
+  <!-- ============ Frame A：主面板 ============ -->
+  <g transform="translate(48,34)">
+    <rect x="0" y="0" width="280" height="560" rx="16" fill="#1b1c1f" stroke="#33363b" filter="url(#sh)"/>
+    <!-- 顶部 -->
+    <text x="20" y="34" fill="#e8e8ea" font-size="15" font-weight="600">话布</text>
+    <g fill="none" stroke="#9aa0a6" stroke-width="1.6" stroke-linecap="round">
+      <circle cx="248" cy="28" r="6.5"/><path d="M253 33l4.5 4.5"/>
+    </g>
+    <!-- 搜索框 -->
+    <rect x="16" y="50" width="248" height="32" rx="8" fill="#232529" stroke="#33363b"/>
+    <text x="28" y="70" fill="#7f858c" font-size="12">搜索话布 / 命令…</text>
+    <!-- 分组标题 -->
+    <text x="18" y="110" fill="#9aa0a6" font-size="11" letter-spacing="0.4">当前会话</text>
+    <!-- 卡片 1 -->
+    <g>
+      <rect x="16" y="120" width="248" height="58" rx="10" fill="#232529" stroke="#4c8dff" stroke-opacity="0.55"/>
+      <rect x="28" y="134" width="18" height="22" rx="3" fill="#2d3036" stroke="#43474e"/>
+      <text x="58" y="146" fill="#e8e8ea" font-size="12.5" font-weight="600">UI 设计规范</text>
+      <text x="58" y="163" fill="#7f858c" font-size="10.5">v4 · 11 分钟前</text>
+      <circle cx="248" cy="149" r="3" fill="#4c8dff"/>
+    </g>
+    <!-- 卡片 2 -->
+    <g>
+      <rect x="16" y="186" width="248" height="58" rx="10" fill="#232529" stroke="#33363b"/>
+      <rect x="28" y="200" width="18" height="22" rx="3" fill="#2d3036" stroke="#43474e"/>
+      <text x="58" y="212" fill="#e8e8ea" font-size="12.5" font-weight="600">话布编辑器内核重构方案</text>
+      <text x="58" y="229" fill="#7f858c" font-size="10.5">v3 · 昨天</text>
+    </g>
+    <!-- 卡片 3 -->
+    <g>
+      <rect x="16" y="252" width="248" height="58" rx="10" fill="#232529" stroke="#33363b"/>
+      <rect x="28" y="266" width="18" height="22" rx="3" fill="#2d3036" stroke="#43474e"/>
+      <text x="58" y="278" fill="#e8e8ea" font-size="12.5" font-weight="600">列表页-空态</text>
+      <text x="58" y="295" fill="#7f858c" font-size="10.5">v1 · 2 天前</text>
+    </g>
+    <!-- 分组标题 2 -->
+    <text x="18" y="342" fill="#9aa0a6" font-size="11" letter-spacing="0.4">其他会话</text>
+    <g opacity="0.55">
+      <rect x="16" y="352" width="248" height="42" rx="10" fill="#1f2125" stroke="#2c2f34"/>
+      <text x="30" y="378" fill="#c9cdd2" font-size="11.5">剑三宠宝 · 需求清单</text>
+    </g>
+    <!-- 主按钮 -->
+    <rect x="16" y="452" width="248" height="36" rx="9" fill="url(#accent)"/>
+    <text x="140" y="475" fill="#fff" font-size="12.5" font-weight="600" text-anchor="middle">新建话布</text>
+    <!-- 底部标签栏 -->
+    <rect x="0" y="500" width="280" height="60" fill="#17181b"/>
+    <line x1="0" y1="500" x2="280" y2="500" stroke="#2c2f34"/>
+    <g font-size="9.5" fill="#7f858c" text-anchor="middle">
+      <circle cx="52" cy="522" r="7" fill="none" stroke="#4c8dff" stroke-width="1.8"/><text x="52" y="546">话布</text>
+      <circle cx="118" cy="522" r="7" fill="none" stroke="#5b6067" stroke-width="1.6"/><text x="118" y="546">文件</text>
+      <circle cx="184" cy="522" r="7" fill="none" stroke="#5b6067" stroke-width="1.6"/><text x="184" y="546">搜索</text>
+      <circle cx="240" cy="522" r="7" fill="none" stroke="#5b6067" stroke-width="1.6"/><text x="240" y="546">设置</text>
+    </g>
+    <text x="140" y="592" fill="#6b7078" font-size="10.5" text-anchor="middle">A · 主面板　400 × 900</text>
+  </g>
+
+  <!-- ============ Frame B：详情 ============ -->
+  <g transform="translate(360,34)">
+    <rect x="0" y="0" width="280" height="560" rx="16" fill="#1b1c1f" stroke="#33363b" filter="url(#sh)"/>
+    <!-- 返回 + 标题 -->
+    <path d="M22 24l-6 5 6 5" fill="none" stroke="#9aa0a6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="40" y="33" fill="#e8e8ea" font-size="14" font-weight="600">UI 设计规范</text>
+    <text x="248" y="33" fill="#7f858c" font-size="16" text-anchor="middle">⋯</text>
+    <!-- meta -->
+    <text x="20" y="60" fill="#7f858c" font-size="10.5">v4 · 已保存 · 与你同一会话</text>
+    <line x1="20" y1="76" x2="260" y2="76" stroke="#2c2f34"/>
+    <!-- 正文块 -->
+    <text x="20" y="102" fill="#e8e8ea" font-size="13" font-weight="600">一、屏幕字段</text>
+    <rect x="20" y="114" width="240" height="66" rx="8" fill="#232529" stroke="#33363b"/>
+    <g font-size="9.5" font-family="ui-monospace, Menlo, monospace" fill="#9aa0a6">
+      <text x="32" y="134">screen / platform / size</text>
+      <text x="32" y="150">theme / root / notes</text>
+      <text x="32" y="166" fill="#5fd08a">必填：screen · platform · root</text>
+    </g>
+    <text x="20" y="204" fill="#e8e8ea" font-size="13" font-weight="600">二、控件</text>
+    <text x="20" y="224" fill="#9aa0a6" font-size="10.5">容器：col / row / card</text>
+    <text x="20" y="242" fill="#9aa0a6" font-size="10.5">内容：text / button / input</text>
+    <text x="20" y="260" fill="#9aa0a6" font-size="10.5">复合：list / tabs / switch</text>
+    <!-- 高亮块样例 -->
+    <rect x="20" y="278" width="240" height="58" rx="8" fill="#facc1529" stroke="#eab308" stroke-opacity="0.35"/>
+    <rect x="20" y="278" width="3" height="58" rx="2" fill="#eab308"/>
+    <text x="34" y="300" fill="#e8e8ea" font-size="11">高亮块：强调一段结论</text>
+    <text x="34" y="318" fill="#9aa0a6" font-size="10">存成 ::: highlight 围栏</text>
+    <!-- 底部操作条 -->
+    <rect x="0" y="500" width="280" height="60" fill="#17181b"/>
+    <line x1="0" y1="500" x2="280" y2="500" stroke="#2c2f34"/>
+    <rect x="16" y="516" width="120" height="30" rx="8" fill="#232529" stroke="#3a3e44"/>
+    <text x="76" y="536" fill="#c9cdd2" font-size="11.5" text-anchor="middle">复制正文</text>
+    <rect x="144" y="516" width="120" height="30" rx="8" fill="url(#accent)"/>
+    <text x="204" y="536" fill="#fff" font-size="11.5" text-anchor="middle">编辑</text>
+    <text x="140" y="592" fill="#6b7078" font-size="10.5" text-anchor="middle">B · 文档详情　400 × 900</text>
+  </g>
+
+  <!-- 底部说明 -->
+  <text x="340" y="642" fill="#5b6067" font-size="10.5" text-anchor="middle">
+    UI 样例（深色主题 · 右侧栏 400×900 · 颜色与 token 对应 --dsw-alias-*）
+  </text>
+</svg>

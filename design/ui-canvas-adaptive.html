@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI 话布 · 窄栏形态（400 宽）</title>
+<style>
+  :root{
+    --bg:#f4f5f7; --panel:#fff; --panel2:#fafbfc; --canvas:#eceef1;
+    --border:#e3e6ea; --border2:#eef0f3;
+    --fg:#1c1f23; --fg2:#5b6169; --fg3:#8b9199;
+    --accent:#3b82f6; --accent-soft:#e8f0fe; --red:#e5484d;
+    --shadow:0 1px 2px rgba(16,24,40,.06), 0 6px 18px rgba(16,24,40,.08);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#e8eaee;color:var(--fg);
+       font:12px/1.45 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+       display:flex;gap:28px;justify-content:center;padding:28px 20px 40px;flex-wrap:wrap}
+  .wrap{display:flex;flex-direction:column;gap:8px;align-items:center}
+  .cap{color:#5b6169;font-size:11px}
+
+  /* 400 宽的面板 */
+  .panel{width:400px;height:820px;background:var(--bg);border:1px solid var(--border);
+         border-radius:14px;overflow:hidden;display:flex;flex-direction:column;
+         box-shadow:0 10px 30px rgba(16,24,40,.12)}
+
+  /* 顶部 */
+  .top{height:40px;background:var(--panel);border-bottom:1px solid var(--border);
+       display:flex;align-items:center;gap:8px;padding:0 10px;flex:0 0 auto}
+  .brand{width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#3b82f6,#2563eb);
+         color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
+  .top b{font-size:12px;font-weight:600}
+  .top .sub{color:var(--fg3);font-size:10.5px}
+  .icobtn{margin-left:auto;display:flex;gap:4px}
+  .icobtn span{width:24px;height:24px;border-radius:6px;display:flex;align-items:center;
+               justify-content:center;color:var(--fg2);font-size:11px}
+  .icobtn span:hover{background:var(--border2)}
+
+  /* 屏切换 chips */
+  .chips{display:flex;gap:6px;padding:8px 10px;overflow:auto;flex:0 0 auto}
+  .chips span{flex:0 0 auto;padding:4px 10px;border-radius:12px;background:var(--panel);
+              border:1px solid var(--border);color:var(--fg2);font-size:11px}
+  .chips .on{background:var(--accent-soft);border-color:#bcd4fb;color:#2563eb;font-weight:600}
+
+  /* 画布 */
+  .canvas{flex:1;position:relative;background:var(--canvas);overflow:auto;padding:10px}
+  .frame{background:#fff;border:1px solid var(--border);border-radius:8px;overflow:hidden;
+         box-shadow:var(--shadow);margin:0 auto;width:100%;max-width:300px}
+  .frame.sel{outline:2px solid #8b5cf6;outline-offset:2px}
+  .s-hd{height:22px;display:flex;align-items:center;gap:5px;padding:0 8px;border-bottom:1px solid #eceef1}
+  .s-hd i{width:6px;height:6px;border-radius:50%;background:#e5e7eb;display:block}
+  .s-body{padding:10px;display:flex;flex-direction:column;gap:6px}
+  .s-line{height:5px;border-radius:3px;background:#eef0f3}
+  .w80{width:80%}.w60{width:60%}.w40{width:40%}
+  .s-card{border:1px solid #eceef1;border-radius:6px;padding:7px;display:flex;flex-direction:column;gap:5px}
+  .s-btn{height:15px;border-radius:4px;background:#3b82f6;margin-top:6px}
+  .flabel{text-align:center;color:var(--fg3);font-size:10px;margin:6px 0 2px}
+
+  /* 浮动工具条 */
+  .float{position:absolute;left:50%;transform:translateX(-50%);bottom:12px;
+         background:var(--panel);border:1px solid var(--border);border-radius:10px;
+         box-shadow:var(--shadow);display:flex;gap:2px;padding:4px;z-index:3}
+  .float span{width:26px;height:26px;border-radius:6px;display:flex;align-items:center;
+              justify-content:center;color:var(--fg2);font-size:11px}
+  .float .on{background:var(--accent-soft);color:var(--accent)}
+
+  /* 检查器：折叠条 + 展开态 */
+  .insp{background:var(--panel);border-top:1px solid var(--border);flex:0 0 auto}
+  .insp-hd{height:34px;display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--fg2);font-size:11.5px}
+  .insp-hd b{color:var(--fg);font-weight:600}
+  .insp-hd .tag{color:#8b5cf6}
+  .insp-body{border-top:1px solid var(--border2);padding:8px 12px 10px;display:flex;flex-direction:column;gap:6px}
+  .row{display:flex;align-items:center;justify-content:space-between;color:var(--fg2);font-size:11px}
+  .kv{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+  .kv span{background:var(--panel2);border:1px solid var(--border2);border-radius:4px;
+           padding:3px 0;text-align:center;color:var(--fg2);font-size:10.5px}
+  .chipsm{display:flex;gap:5px;flex-wrap:wrap}
+  .chipsm span{border:1px solid var(--border);border-radius:5px;padding:2px 7px;font-size:10.5px;color:var(--fg2)}
+  .chipsm .on{background:var(--accent-soft);border-color:#bcd4fb;color:#2563eb}
+
+  /* 底部 tab */
+  .tabbar{height:48px;background:var(--panel);border-top:1px solid var(--border);
+          display:flex;align-items:center;justify-content:space-around;flex:0 0 auto}
+  .tabbar div{color:var(--fg3);font-size:10px;text-align:center}
+  .tabbar div.on{color:var(--accent);font-weight:600}
+  .tabbar b{display:block;font-size:13px;margin-bottom:2px;font-weight:400}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <div class="panel">
+    <!-- 顶部 -->
+    <div class="top">
+      <div class="brand">话</div>
+      <div>
+        <b>UI 设计 · 话布</b>
+        <div class="sub">4 屏 · 已保存</div>
+      </div>
+      <div class="icobtn"><span>▷</span><span>⛶</span><span>⋯</span></div>
+    </div>
+
+    <!-- 屏切换 -->
+    <div class="chips">
+      <span class="on">主面板</span><span>登录</span><span>列表</span><span>列表-空</span><span>＋</span>
+    </div>
+
+    <!-- 画布 -->
+    <div class="canvas">
+      <div class="frame sel">
+        <div class="s-hd"><i></i><i></i><i></i></div>
+        <div class="s-body">
+          <div class="s-line w80"></div>
+          <div class="s-card"><div class="s-line w60"></div><div class="s-line w40"></div></div>
+          <div class="s-card"><div class="s-line w60"></div><div class="s-line w40"></div></div>
+          <div class="s-card"><div class="s-line w60"></div><div class="s-line w40"></div></div>
+          <div class="s-card"><div class="s-line w60"></div><div class="s-line w40"></div></div>
+          <div class="s-btn"></div>
+        </div>
+      </div>
+      <div class="flabel">主面板 · 400×900 · 100%</div>
+
+      <div class="float">
+        <span class="on">↖</span><span>▢</span><span>T</span><span>✎</span><span>▦</span><span>⌕</span>
+      </div>
+    </div>
+
+    <!-- 检查器（展开态） -->
+    <div class="insp">
+      <div class="insp-hd"><b>主面板</b><span class="tag">Frame</span><span style="margin-left:auto">▾ 收起</span></div>
+      <div class="insp-body">
+        <div class="kv"><span>W 400</span><span>H 900</span><span>X 48</span><span>Y 34</span></div>
+        <div class="row"><span>平台</span><span>web · 右侧栏</span></div>
+        <div class="row"><span>背景</span><span>bg-layer ▾</span></div>
+        <div class="row"><span>圆角 / 间距</span><span>8 / 12</span></div>
+        <div class="chipsm">
+          <span>标题 24</span><span class="on">正文 14</span><span>说明 12</span><span>按钮</span>
+        </div>
+        <div class="row"><span>导出</span><span>PNG · HTML · 复制 JSON</span></div>
+      </div>
+    </div>
+
+    <!-- 底部 tab -->
+    <div class="tabbar">
+      <div class="on"><b>▤</b>图层</div>
+      <div><b>◈</b>组件</div>
+      <div><b>⚙</b>属性</div>
+      <div><b>◷</b>历史</div>
+    </div>
+  </div>
+  <div class="cap">窄栏（400）：单屏缩放看 + 屏切换 chips + 浮动工具 + 可折叠检查器 + 底部四页签</div>
+</div>
+
+<div class="wrap">
+  <div class="panel" style="height:820px">
+    <div class="top">
+      <div class="brand">话</div>
+      <div><b>UI 设计 · 话布</b><div class="sub">全屏后的布局（见另一张图）</div></div>
+      <div class="icobtn"><span>⛶</span></div>
+    </div>
+    <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;background:var(--bg)">
+      <div style="font-size:12px;color:#5b6169;line-height:1.9;text-align:left;background:#fff;border:1px solid var(--border);border-radius:10px;padding:16px 18px">
+        <b style="color:#1c1f23">同一个页面，按宽度自适应</b><br>
+        · 宽 &lt; 640px　→　单屏 + chips + 底部页签（左边这张）<br>
+        · 宽 ≥ 900px　　→　三栏：图层树｜画布多屏｜检查器<br>
+        · 中间宽度　　　→　收起图层树，画布两屏并排<br><br>
+        <span style="color:#8b9199">点右上角 ⛶（全屏）就切到三栏形态；退出全屏回到这张。</span>
+      </div>
+      <div style="color:#8b9199;font-size:11px">没有"第二个应用"，也没有"工作台模式"这个新东西 ——<br>就是这一个页面，宽了就自动变成即时设计那样</div>
+    </div>
+  </div>
+  <div class="cap">自适应规则：一个页面，两种布局</div>
+</div>
+
+</body>
+</html>

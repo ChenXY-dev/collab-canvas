@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI 样例 · 话布插件（右侧栏 400×900）</title>
+<style>
+  :root{
+    --bg:#101114; --layer:#1b1c1f; --layer2:#232529; --layer3:#17181b;
+    --border:#33363b; --border2:#2c2f34;
+    --fg:#e8e8ea; --fg2:#9aa0a6; --fg3:#7f858c; --fg4:#5b6067;
+    --accent:#4c8dff; --ok:#5fd08a; --warn:#eab308;
+    --r:16px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+       display:flex;gap:40px;justify-content:center;padding:34px 24px 48px;flex-wrap:wrap}
+  .wrap{display:flex;flex-direction:column;align-items:center;gap:10px}
+  .cap{color:var(--fg4);font-size:11px;letter-spacing:.2px}
+  /* 手机/面板外框 */
+  .frame{width:300px;height:600px;background:var(--layer);border:1px solid var(--border);
+         border-radius:var(--r);box-shadow:0 10px 30px rgba(0,0,0,.45);
+         display:flex;flex-direction:column;overflow:hidden}
+  .hd{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 6px}
+  .hd b{font-size:14px;font-weight:600}
+  .ico{width:16px;height:16px;opacity:.75}
+  .search{margin:6px 16px 0;height:32px;border-radius:8px;background:var(--layer2);
+          border:1px solid var(--border);color:var(--fg3);font-size:12px;
+          display:flex;align-items:center;padding:0 12px}
+  .sec{padding:16px 16px 6px;color:var(--fg2);font-size:11px;letter-spacing:.4px}
+  .card{margin:8px 16px 0;background:var(--layer2);border:1px solid var(--border);
+        border-radius:10px;padding:10px 12px;display:flex;gap:10px;align-items:center}
+  .card.on{border-color:rgba(76,141,255,.55)}
+  .doc{width:18px;height:22px;border-radius:3px;background:#2d3036;border:1px solid #43474e;flex:0 0 auto}
+  .card .t{font-size:12.5px;font-weight:600}
+  .card .m{color:var(--fg3);font-size:10.5px;margin-top:2px}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);margin-left:auto}
+  .dim{opacity:.55}
+  .grow{flex:1}
+  .primary{margin:14px 16px 12px;height:36px;border-radius:9px;color:#fff;font-weight:600;
+           font-size:12.5px;display:flex;align-items:center;justify-content:center;
+           background:linear-gradient(135deg,#4c8dff,#3a6fd8)}
+  .tabbar{height:60px;background:var(--layer3);border-top:1px solid var(--border2);
+          display:flex;align-items:center;justify-content:space-around;font-size:9.5px;color:var(--fg3)}
+  .tabbar i{display:block;width:14px;height:14px;border:1.6px solid #5b6067;border-radius:50%;margin:0 auto 6px}
+  .tabbar .act i{border-color:var(--accent)}
+  .tabbar .act{color:var(--accent)}
+  /* 详情页 */
+  .meta{padding:2px 16px 10px;color:var(--fg4);font-size:10.5px;border-bottom:1px solid var(--border2);margin:0 0 4px}
+  .h2{padding:14px 16px 6px;font-size:13px;font-weight:600}
+  .code{margin:8px 16px 0;background:var(--layer2);border:1px solid var(--border);border-radius:8px;
+        padding:10px 12px;font:9.5px/1.7 ui-monospace,Menlo,monospace;color:var(--fg2)}
+  .code em{color:var(--ok);font-style:normal}
+  .p{margin:6px 16px;color:var(--fg2);font-size:10.5px}
+  .hl{margin:12px 16px 0;background:rgba(250,204,21,.16);border-left:3px solid rgba(234,179,8,.6);
+      border-radius:8px;padding:10px 12px}
+  .hl b{display:block;font-size:11px;font-weight:600;color:var(--fg)}
+  .hl span{font-size:10px;color:var(--fg2)}
+  .bar{height:60px;background:var(--layer3);border-top:1px solid var(--border2);
+       display:flex;gap:8px;align-items:center;padding:0 16px}
+  .btn{flex:1;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+       font-size:11.5px;color:#c9cdd2;background:var(--layer2);border:1px solid #3a3e44}
+  .btn.p{color:#fff;border:0;background:linear-gradient(135deg,#4c8dff,#3a6fd8);font-weight:600}
+</style>
+</head>
+<body>
+
+<!-- A：主面板 -->
+<div class="wrap">
+  <div class="frame">
+    <div class="hd">
+      <b>话布</b>
+      <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="#9aa0a6" stroke-width="1.6">
+        <circle cx="9" cy="9" r="6"/><path d="M13.5 13.5 18 18"/></svg>
+    </div>
+    <div class="search">搜索话布 / 命令…</div>
+
+    <div class="sec">当前会话</div>
+    <div class="card on">
+      <div class="doc"></div>
+      <div>
+        <div class="t">UI 设计规范</div>
+        <div class="m">v4 · 11 分钟前</div>
+      </div>
+      <div class="dot"></div>
+    </div>
+    <div class="card">
+      <div class="doc"></div>
+      <div>
+        <div class="t">话布编辑器内核重构方案</div>
+        <div class="m">v3 · 昨天</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="doc"></div>
+      <div>
+        <div class="t">列表页 · 空态</div>
+        <div class="m">v1 · 2 天前</div>
+      </div>
+    </div>
+
+    <div class="sec">其他会话</div>
+    <div class="card dim" style="height:42px">
+      <div class="doc" style="height:18px"></div>
+      <div><div class="t" style="font-size:11.5px;color:#c9cdd2">剑三宠宝 · 需求清单</div></div>
+    </div>
+
+    <div class="grow"></div>
+    <div class="primary">新建话布</div>
+    <div class="tabbar">
+      <div class="act"><i></i>话布</div><div><i></i>文件</div><div><i></i>搜索</div><div><i></i>设置</div>
+    </div>
+  </div>
+  <div class="cap">A · 主面板 400 × 900 · 深色</div>
+</div>
+
+<!-- B：文档详情 -->
+<div class="wrap">
+  <div class="frame">
+    <div class="hd">
+      <div style="display:flex;align-items:center;gap:10px">
+        <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="#9aa0a6" stroke-width="1.8" stroke-linecap="round">
+          <path d="M12 5 7 9.5l5 4.5"/></svg>
+        <b style="font-size:13.5px">UI 设计规范</b>
+      </div>
+      <div style="color:#7f858c;font-size:15px">⋯</div>
+    </div>
+    <div class="meta">v4 · 已保存 · 与你同一会话</div>
+
+    <div class="h2">一、屏幕字段</div>
+    <div class="code">screen / platform / size<br>theme / root / notes<br><em>必填：screen · platform · root</em></div>
+
+    <div class="h2">二、控件</div>
+    <div class="p">容器：col / row / card</div>
+    <div class="p">内容：text / button / input</div>
+    <div class="p">复合：list / tabs / switch</div>
+
+    <div class="hl"><b>高亮块：强调一段结论</b><span>存成 ::: highlight 围栏</span></div>
+
+    <div class="grow"></div>
+    <div class="bar"><div class="btn">复制正文</div><div class="btn p">编辑</div></div>
+  </div>
+  <div class="cap">B · 文档详情 400 × 900 · 深色</div>
+</div>
+
+</body>
+</html>

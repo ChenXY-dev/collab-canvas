@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI 话布 · 工作台界面图（参考即时设计）</title>
+<style>
+  :root{
+    --bg:#f4f5f7; --panel:#ffffff; --panel2:#fafbfc; --canvas:#eceef1;
+    --border:#e3e6ea; --border2:#eef0f3;
+    --fg:#1c1f23; --fg2:#5b6169; --fg3:#8b9199;
+    --accent:#3b82f6; --accent-soft:#e8f0fe;
+    --red:#e5484d; --shadow:0 1px 2px rgba(16,24,40,.06), 0 8px 24px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:12px/1.45 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  .app{display:flex;flex-direction:column;height:100vh;min-height:720px}
+
+  /* ── 顶部工具栏 ── */
+  .top{height:44px;display:flex;align-items:center;gap:14px;padding:0 12px;
+       background:var(--panel);border-bottom:1px solid var(--border);flex:0 0 auto}
+  .brand{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#3b82f6,#2563eb);
+         display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:13px}
+  .crumb{color:var(--fg2)}
+  .crumb b{color:var(--fg);font-weight:600}
+  .zoom{display:flex;align-items:center;gap:4px;padding:4px 8px;border-radius:6px;color:var(--fg2)}
+  .zoom:hover{background:var(--border2)}
+  .spacer{flex:1}
+  .avatars{display:flex;align-items:center}
+  .av{width:22px;height:22px;border-radius:50%;border:2px solid #fff;margin-left:-6px;
+      display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:600}
+  .pill{padding:5px 12px;border-radius:14px;border:1px solid var(--border);color:var(--fg2)}
+  .share{padding:5px 16px;border-radius:14px;background:var(--red);color:#fff;font-weight:600}
+  .modes{display:flex;background:var(--border2);border-radius:7px;padding:2px}
+  .modes span{padding:4px 12px;border-radius:5px;color:var(--fg2)}
+  .modes .on{background:#fff;color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+  .play{padding:4px 10px;border-radius:6px;border:1px solid var(--border);color:var(--fg2)}
+
+  /* ── 主体三栏 ── */
+  .body{flex:1;display:flex;min-height:0}
+
+  /* 左：图标栏 */
+  .rail{width:44px;background:var(--panel);border-right:1px solid var(--border);
+        display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 0;flex:0 0 auto}
+  .rail div{width:30px;height:30px;border-radius:7px;display:flex;align-items:center;justify-content:center;
+            color:var(--fg2);font-size:13px}
+  .rail .on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .rail .sep{height:1px;width:20px;background:var(--border);margin:4px 0}
+
+  /* 左：面板 */
+  .left{width:216px;background:var(--panel);border-right:1px solid var(--border);
+        display:flex;flex-direction:column;flex:0 0 auto;min-height:0}
+  .tabs{display:flex;gap:2px;padding:8px 8px 0;border-bottom:1px solid var(--border)}
+  .tabs span{padding:6px 8px;border-radius:6px 6px 0 0;color:var(--fg2);font-size:11.5px}
+  .tabs .on{color:var(--fg);font-weight:600;border-bottom:2px solid var(--accent)}
+  .tabs .new{background:var(--accent);color:#fff;border-radius:4px;padding:1px 4px;font-size:9px;margin-left:3px}
+  .lsec{padding:10px 12px 6px;display:flex;align-items:center;justify-content:space-between;color:var(--fg2)}
+  .lsec b{color:var(--fg);font-weight:600}
+  .lrow{padding:5px 12px;display:flex;align-items:center;gap:8px;color:var(--fg2)}
+  .lrow .ck{color:var(--accent);font-size:11px}
+  .search{margin:8px 12px;height:26px;border-radius:6px;background:var(--panel2);
+          border:1px solid var(--border);display:flex;align-items:center;padding:0 8px;
+          color:var(--fg3);font-size:11px;gap:6px}
+  .tree{overflow:auto;padding-bottom:8px}
+  .tr{display:flex;align-items:center;gap:6px;padding:4px 12px;color:var(--fg2);font-size:11.5px}
+  .tr .caret{color:var(--fg3);font-size:9px}
+  .tr .ic{width:12px;height:12px;border:1px solid var(--fg3);border-radius:2px;flex:0 0 auto}
+  .tr.sel{background:var(--accent-soft);color:var(--fg);font-weight:600}
+
+  /* 中间画布 */
+  .canvas{flex:1;position:relative;overflow:hidden;background:var(--canvas);min-width:0}
+  .ruler-x{position:absolute;inset:0 0 auto 0;height:18px;background:rgba(255,255,255,.7);
+           border-bottom:1px solid var(--border);color:var(--fg3);font-size:9px;
+           display:flex;align-items:center;gap:250px;padding-left:24px}
+  .ruler-y{position:absolute;top:0;left:0;bottom:0;width:18px;background:rgba(255,255,255,.7);
+           border-right:1px solid var(--border)}
+  .stage{position:absolute;left:40px;top:44px;right:24px;bottom:16px;overflow:auto;padding:8px 8px 24px 8px}
+  .grid{display:grid;grid-template-columns:repeat(4, minmax(0,1fr));gap:34px 26px}
+  .group{color:var(--fg2);font-size:11px;font-weight:600;margin:0 0 8px 2px}
+  .art{width:100%}
+  .screen{border-radius:10px;overflow:hidden;box-shadow:var(--shadow);background:#fff;border:1px solid var(--border)}
+  .sel-ring{outline:2px solid #8b5cf6;outline-offset:2px}
+  .lbl{color:var(--fg2);font-size:10px;margin-top:6px;display:flex;justify-content:space-between}
+  .lbl .tag{color:#8b5cf6}
+  /* 屏幕内部（示意） */
+  .s-hd{height:26px;display:flex;align-items:center;gap:6px;padding:0 8px;border-bottom:1px solid #eceef1;
+        font-size:8px;color:#6b7280;background:#fff}
+  .s-hd .d{width:7px;height:7px;border-radius:50%;background:#e5e7eb}
+  .s-body{padding:8px;display:flex;flex-direction:column;gap:5px}
+  .s-line{height:5px;border-radius:3px;background:#eef0f3}
+  .s-line.w60{width:60%}.s-line.w40{width:40%}.s-line.w80{width:80%}
+  .s-card{border:1px solid #eceef1;border-radius:6px;padding:6px;display:flex;flex-direction:column;gap:4px}
+  .s-btn{height:14px;border-radius:4px;background:#3b82f6}
+  .s-dark{background:#1f2430}
+  .s-dark .s-hd{background:#1f2430;border-color:#2b3243;color:#9aa4b8}
+  .s-dark .s-line{background:#2f374a}
+  .s-dark .s-card{border-color:#2f374a}
+  .s-dark .s-btn{background:#e5484d}
+
+  /* 右：检查器 */
+  .right{width:236px;background:var(--panel);border-left:1px solid var(--border);
+         display:flex;flex-direction:column;flex:0 0 auto;overflow:auto}
+  .rsec{border-bottom:1px solid var(--border2);padding:10px 12px}
+  .rsec .h{display:flex;align-items:center;justify-content:space-between;color:var(--fg);font-weight:600;font-size:11.5px}
+  .rrow{display:flex;align-items:center;justify-content:space-between;color:var(--fg2);padding:5px 0;font-size:11px}
+  .rrow .sw{width:12px;height:12px;border-radius:3px;border:1px solid var(--border);margin-right:6px}
+  .chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);border-radius:6px;
+        padding:3px 7px;font-size:10.5px;color:var(--fg2)}
+  .swatch{width:11px;height:11px;border-radius:50%}
+  .btn-full{margin-top:6px;height:26px;border-radius:6px;border:1px solid var(--border);
+            display:flex;align-items:center;justify-content:center;color:var(--fg2);font-size:11px}
+  .kv{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;color:var(--fg2);font-size:10.5px;margin-top:6px}
+  .kv span{background:var(--panel2);border:1px solid var(--border2);border-radius:4px;padding:2px 6px}
+
+  /* 底部：窄栏版对比 */
+  .caption{position:fixed;left:0;right:0;bottom:0;background:rgba(28,31,35,.9);color:#c9cdd2;
+           font-size:11px;padding:6px 12px;text-align:center}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 顶部 -->
+  <div class="top">
+    <div class="brand">话</div>
+    <div class="crumb">个人文件 / <b>UI 设计 · 话布</b> ▾</div>
+    <div class="zoom">14% ▾</div>
+    <div class="spacer"></div>
+    <div class="avatars">
+      <div class="av" style="background:#8b5cf6">A</div>
+      <div class="av" style="background:#3b82f6">i</div>
+    </div>
+    <div class="pill">分享</div>
+    <div class="modes"><span class="on">设计</span><span>原型</span><span>标注</span></div>
+    <div class="play">▶ 演示</div>
+  </div>
+
+  <div class="body">
+    <!-- 左：图标栏 -->
+    <div class="rail">
+      <div class="on">▤</div><div>#</div><div>▢</div><div>✎</div><div>T</div>
+      <div class="sep"></div><div>▦</div><div>◈</div><div>⌕</div>
+    </div>
+
+    <!-- 左：图层/组件 -->
+    <div class="left">
+      <div class="tabs">
+        <span class="on">图层</span><span>组件</span><span>资源</span><span>AI<span class="new">New</span></span>
+      </div>
+      <div class="lsec"><span>页数：<b>3</b></span><span>＋ ⌃</span></div>
+      <div class="lrow"><span class="ck">✓</span> 登录流程</div>
+      <div class="lrow"><span class="ck">✓</span> 主面板</div>
+      <div class="search">⌕ 搜索图层</div>
+      <div class="tree">
+        <div class="tr"><span class="caret">▸</span><span class="ic"></span>页面 / 主面板</div>
+        <div class="tr sel"><span class="caret">▾</span><span class="ic"></span>Frame · 400×900</div>
+        <div class="tr" style="padding-left:30px"><span class="caret">▾</span><span class="ic"></span>顶部栏</div>
+        <div class="tr" style="padding-left:30px"><span class="caret">▸</span><span class="ic"></span>搜索框</div>
+        <div class="tr" style="padding-left:30px"><span class="caret">▾</span><span class="ic"></span>文档列表</div>
+        <div class="tr" style="padding-left:42px"><span class="caret"></span><span class="ic"></span>卡片 1</div>
+        <div class="tr" style="padding-left:42px"><span class="caret"></span><span class="ic"></span>卡片 2</div>
+        <div class="tr" style="padding-left:42px"><span class="caret"></span><span class="ic"></span>卡片 3</div>
+        <div class="tr" style="padding-left:30px"><span class="caret">▸</span><span class="ic"></span>底部标签栏</div>
+        <div class="tr"><span class="caret">▸</span><span class="ic"></span>页面 / 登录</div>
+        <div class="tr"><span class="caret">▸</span><span class="ic"></span>页面 / 列表</div>
+      </div>
+    </div>
+
+    <!-- 中间画布 -->
+    <div class="canvas">
+      <div class="ruler-x"><span>-500</span><span>0</span><span>500</span><span>1000</span><span>1500</span></div>
+      <div class="ruler-y"></div>
+      <div class="stage">
+        <div class="grid">
+          <!-- 1 -->
+          <div class="art">
+            <div class="group">主面板</div>
+            <div class="screen sel-ring">
+              <div class="s-hd"><span class="d"></span><span class="d"></span><span class="d"></span></div>
+              <div class="s-body">
+                <div class="s-line w80"></div>
+                <div class="s-card"><div class="s-line w60"></div><div class="s-line w40"></div></div>
+                <div class="s-card"><div class="s-line w60"></div><div class="s-line w40"></div></div>
+                <div class="s-card"><div class="s-line w60"></div><div class="s-line w40"></div></div>
+                <div style="height:10px"></div><div class="s-btn"></div>
+              </div>
+            </div>
+            <div class="lbl"><span>主面板</span><span class="tag">400×900</span></div>
+          </div>
+          <!-- 2 -->
+          <div class="art">
+            <div class="group">登录</div>
+            <div class="screen s-dark">
+              <div class="s-hd"><span class="d"></span><span class="d"></span></div>
+              <div class="s-body">
+                <div class="s-line w60"></div><div class="s-line w40"></div>
+                <div class="s-card"><div class="s-line w80"></div></div>
+                <div class="s-card"><div class="s-line w80"></div></div>
+                <div style="height:14px"></div><div class="s-btn"></div>
+                <div class="s-line w40" style="align-self:center"></div>
+              </div>
+            </div>
+            <div class="lbl"><span>登录</span><span>400×900</span></div>
+          </div>
+          <!-- 3 -->
+          <div class="art">
+            <div class="group">列表</div>
+            <div class="screen">
+              <div class="s-hd"><span class="d"></span><span class="d"></span></div>
+              <div class="s-body">
+                <div class="s-line w80"></div>
+                <div class="s-card"><div class="s-line w80"></div><div class="s-line w40"></div></div>
+                <div class="s-card"><div class="s-line w80"></div><div class="s-line w40"></div></div>
+                <div class="s-card"><div class="s-line w80"></div><div class="s-line w40"></div></div>
+                <div class="s-card"><div class="s-line w80"></div><div class="s-line w40"></div></div>
+              </div>
+            </div>
+            <div class="lbl"><span>列表</span><span>400×900</span></div>
+          </div>
+          <!-- 4 -->
+          <div class="art">
+            <div class="group">空态</div>
+            <div class="screen">
+              <div class="s-hd"><span class="d"></span></div>
+              <div class="s-body" style="align-items:center;padding-top:26px">
+                <div style="width:22px;height:22px;border:1.5px solid #d8dce2;border-radius:5px"></div>
+                <div class="s-line w60"></div><div class="s-line w40"></div>
+                <div style="height:10px"></div><div class="s-btn" style="width:60%"></div>
+              </div>
+            </div>
+            <div class="lbl"><span>列表-空</span><span>400×900</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：检查器 -->
+    <div class="right">
+      <div class="rsec">
+        <div class="h"><span>画布背景色</span><span>＋</span></div>
+        <div class="rrow" style="justify-content:flex-start;gap:6px"><span class="ck" style="color:var(--accent)">✓</span>导出时包含画布背景色</div>
+      </div>
+
+      <div class="rsec">
+        <div class="h"><span>页面颜色</span></div>
+        <div class="btn-full">显示页面颜色</div>
+      </div>
+
+      <div class="rsec">
+        <div class="h"><span>文本样式</span></div>
+        <div class="rrow"><span>▾ 步骤</span></div>
+        <div class="rrow"><b style="color:var(--fg)">Aa</b> <span>标题 · 26/26</span></div>
+        <div class="rrow"><b style="color:var(--fg)">Aa</b> <span>正文内容 · 15/34</span></div>
+        <div class="rrow"><span>▾ 底部导航</span></div>
+        <div class="rrow"><b style="color:var(--fg)">Aa</b> <span>12 · 12/自动</span></div>
+        <div class="rrow"><span>▾ 正文</span></div>
+        <div class="rrow"><b style="color:var(--fg)">Aa</b> <span>17px · 17/自动</span></div>
+      </div>
+
+      <div class="rsec">
+        <div class="h"><span>颜色样式</span></div>
+        <div class="rrow"><span>▾ 主色</span></div>
+        <div class="rrow"><span><span class="swatch" style="background:#fff;border:1px solid var(--border);display:inline-block;vertical-align:middle;margin-right:6px"></span>白色 #背景模块</span></div>
+        <div class="rrow"><span><span class="swatch" style="background:#e5484d;display:inline-block;vertical-align:middle;margin-right:6px"></span>红色 #渐变</span></div>
+      </div>
+
+      <div class="rsec">
+        <div class="h"><span>阴影样式</span></div>
+        <div class="rrow"><span>◍ 阴影2 (0 11 28 0)</span></div>
+      </div>
+
+      <div class="rsec">
+        <div class="h"><span>选中：Frame · 主面板</span></div>
+        <div class="kv"><span>W 400</span><span>H 900</span><span>X 48</span><span>Y 34</span></div>
+        <div class="rrow"><span>平台</span><span class="chip">web · 右侧栏</span></div>
+        <div class="rrow"><span>导出</span><span>PNG ▾</span></div>
+        <div class="btn-full">导出此 Frame</div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="caption">这一版是照即时设计的结构做的（左：图层/组件/资源/AI · 中：画布多屏 · 右：检查器）；下面要不要再出一版"塞进 400 窄栏"的压缩形态</div>
+</body>
+</html>
