@@ -110,5 +110,49 @@ const win2 = {}
 new Function('module', 'exports', 'window', src)({ exports: {} }, {}, win2)
 ok(win2.__ccvUi && typeof win2.__ccvUi.renderScreen === 'function', 'window.__ccvUi 可用')
 
+// ── ⑨ 扫描 ui 块 ─────────────────────────────────────────
+const docMd = [
+  '# 设计', '## 一、登录', '',
+  '```ui', '{"screen":"login","root":{"type":"col","children":[]}}', '```', '',
+  '```ui', '{bad json', '```', '',
+  '### 交付说明：登录'
+].join('\n')
+const blocks = UI.scanUiBlocks(docMd)
+eq(blocks.length, 2, '扫出 2 个 ui 块')
+eq(blocks[0].screen, 'login', '第一个块解析出 screen')
+ok(blocks[0].startLine < blocks[0].endLine, '记录起止行')
+ok(blocks[1].error && blocks[1].error.length > 0, '坏块带 error 原因')
+eq(blocks[1].screen, '', '坏块没有 screen')
+
+// ── ⑩ 注释写入（人加 / AI 打勾）──────────────────────────
+const emptyDoc = '# 设计\n\n## 一、登录\n'
+const withTodo = UI.appendAnnotation(emptyDoc, 'login.submit', '主按钮改次要')
+ok(withTodo.indexOf('### 待改（注释）') >= 0, '自动创建待改小节')
+ok(withTodo.indexOf('- [ ] `login.submit` —— 主按钮改次要') >= 0, '写入注释行')
+
+const second = UI.appendAnnotation(withTodo, 'login.email', '去掉这个输入框')
+ok(second.indexOf('login.submit') >= 0 && second.indexOf('login.email') >= 0, '两条都在')
+ok(second.indexOf('login.email') > second.indexOf('login.submit'), '按顺序追加')
+
+const doc2 = [
+  '### 待改（注释）', '', '- [ ] `a.b` —— 第一条', '',
+  '## 二、交付说明', '- 正文'
+].join('\r\n')
+const doc2b = UI.appendAnnotation(doc2, 'c.d', '第二条')
+ok(doc2b.indexOf('- [ ] `c.d` —— 第二条') > doc2b.indexOf('a.b'), '插在旧条目之后')
+ok(doc2b.indexOf('- [ ] `c.d` —— 第二条') < doc2b.indexOf('## 二、交付说明'), '没有越过下一节')
+ok(doc2b.indexOf('\r\n') >= 0, '保留 CRLF')
+
+const doneMd = UI.markAnnotationDone(second, 'login.submit', '改成 ghost 样式')
+ok(doneMd.indexOf('- [x] `login.submit` —— 主按钮改次要') >= 0, '[ ] → [x]')
+ok(doneMd.indexOf('改法：改成 ghost 样式') >= 0, '写入改法')
+eq(UI.markAnnotationDone(doneMd, 'login.submit', 'x'), doneMd, '重复打勾幂等')
+eq(UI.markAnnotationDone(second, 'nope.path', 'x'), second, '找不到路径 → 原样返回')
+
+const back = UI.parseAnnotations(doneMd)
+eq(back.length, 2, '回读 2 条')
+eq(back[0].done, true, '第一条已勾')
+eq(back[0].note, '改成 ghost 样式', '第一条带改法')
+
 console.log('\n  UI 话布渲染器：' + pass + ' 通过 / ' + fail + ' 失败')
 process.exit(fail ? 1 : 0)
