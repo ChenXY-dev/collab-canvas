@@ -8,7 +8,7 @@
   html,body{height:100%;margin:0;background:#e8eaee}
   .wrap{display:block;padding:0;height:calc(100% - 26px)}
   .frame{width:100%;height:100%;border:0;border-radius:0;overflow:hidden;background:#fff;box-shadow:none;
-         display:flex;justify-content:center}
+         }
   .tip{position:fixed;left:0;right:0;bottom:0;background:rgba(28,31,35,.9);color:#c9cdd2;
        font-size:11px;padding:6px 12px;text-align:center}
 </style>
@@ -17,8 +17,8 @@
 <div class="wrap"><div class="frame" id="host"></div></div>
 <div class="tip">真实交互：点卡片里的元素 → 底部浮出输入框 → 写一句 → 回车 → 下方「待改」立刻多一条（数据只存在内存，刷新即还原）</div>
 
-<script src="../lib/ui/ui-canvas.js"></script>
-<script src="../lib/ui/ui-view.js"></script>
+<script src="../lib/ui/ui-canvas.js?v=1103"></script>
+<script src="../lib/ui/ui-view.js?v=1103"></script>
 <script>
 const DOC = {
   path: 'canvas-docs/UI-示例-登录页.md',
