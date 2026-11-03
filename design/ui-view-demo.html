@@ -30,30 +30,37 @@ const DOC = {
     '',
     '| id | 标题 | origin | 尺寸 | 状态 |',
     '|----|------|--------|------|------|',
-    '| login | 登录 | new | [400,900] | 有稿 |',
+    '| settings | 设置 | new | [400,900] | 有稿 |',
     '| main | 主面板 | existing:侧边栏 | [400,900] | 有稿 |',
     '',
-    '## 一、登录页',
+    '## 一、设置页',
     '',
     '```ui',
     JSON.stringify({
-      screen: 'login', platform: 'web', size: [400, 900],
+      screen: 'settings', platform: 'web', size: [400, 900],
       theme: { bg: 'bg-layer' },
       root: {
-        type: 'col', pad: 24, gap: 16, justify: 'center', children: [
-          { type: 'text', id: 'title', text: '欢迎回来', role: 'h1' },
-          { type: 'text', id: 'sub', text: '登录后继续上次的草稿', role: 'hint' },
-          { type: 'input', id: 'email', label: '邮箱', hint: 'you@example.com' },
-          { type: 'input', id: 'password', label: '密码', secure: true },
-          { type: 'button', id: 'submit', text: '登录', variant: 'primary', full: true },
-          { type: 'text', id: 'forgot', text: '忘记密码？', role: 'caption', align: 'center' }
+        type: 'col', pad: 16, gap: 10, children: [
+          { type: 'text', id: 'ttl', text: '设置', role: 'h2' },
+          { type: 'row', id: 'r1', justify: 'space-between', children: [
+            { type: 'text', id: 'r1t', text: '启用自动保存', role: 'body' },
+            { type: 'switch', id: 'autosave', label: '', on: true }
+          ]},
+          { type: 'row', id: 'r2', justify: 'space-between', children: [
+            { type: 'text', id: 'r2t', text: '保存目录', role: 'body' },
+            { type: 'text', id: 'dir', text: 'canvas-docs', role: 'caption' }
+          ]},
+          { type: 'divider', id: 'd1' },
+          { type: 'input', id: 'search', label: '搜索词', hint: '输入关键字…' },
+          { type: 'button', id: 'reset', text: '恢复默认', variant: 'ghost', full: true },
+          { type: 'button', id: 'save', text: '保存设置', variant: 'primary', full: true }
         ]
       }
     }, null, 1),
     '```',
     '',
-    '### 交付说明：登录页',
-    '- 组件映射：email → 邮箱输入；password → 密码输入（secure）；submit → 主按钮',
+    '### 交付说明：设置页',
+    '- 组件映射：autosave → 开关；search → 搜索输入；reset / save → 两个按钮',
     '',
     '## 二、主面板',
     '',
