@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI 话布</title>
+<style>
+  html,body{height:100%;margin:0;background:var(--dsw-alias-bg-layer-0,#fff)}
+  #host{height:100%}
+  .boot{padding:24px;font:13px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+        color:var(--dsw-alias-label-secondary,#5b6169)}
+</style>
+</head>
+<body>
+<div id="host"><div class="boot">正在载入话布…</div></div>
+
+<script src="/api/canvas/ui-canvas.js?v=1103"></script>
+<script src="/api/canvas/ui-view.js?v=1103"></script>
+<script>
+(function () {
+  var host = document.getElementById('host')
+  function fail(msg) {
+    host.innerHTML = '<div class="boot">载入失败：' + msg + '</div>'
+  }
+  if (!window.__ccvUi || !window.__ccvUiView) return fail('模块没加载到（检查 /api/canvas/ui-canvas.js 与 ui-view.js）')
+
+  var src = window.__ccvUiView.liveSource()
+  var docs = []
+  var vers = {}
+
+  src.list().then(function (list) {
+    // 只留「正文里真有 ```ui 块」的文档 ✓（否则列表全是无关文档 ✗）
+    var checks = list.map(function (d) {
+      return src.read(d.id).then(function (r) {
+        vers[d.id] = r.ver
+        return /\n?```\s*ui\s*\n/.test(r.md) ? { id: d.id, path: d.id, title: d.title, md: r.md } : null
+      }).catch(function () { return null })
+    })
+    return Promise.all(checks)
+  }).then(function (arr) {
+    docs = arr.filter(Boolean)
+    if (!docs.length) {
+      host.innerHTML = '<div class="boot">还没有任何文档含 ```ui 块。<br>' +
+        '让 AI 按《UI 设计规范》写一屏，存进 canvas-docs 后刷新本页即可。</div>'
+      return
+    }
+    window.__ccvUiView.mount(host, {
+      docs: docs,
+      onSave: function (path, md, done) {
+        src.write(path, md, vers[path] || 0, function (err, res) {
+          if (!err && res && typeof res.version === 'number') vers[path] = res.version
+          if (err) console.warn('[UI话布] 保存失败：', err)
+          if (done) done(err)
+        })
+      }
+    })
+  }).catch(function (e) { fail(String(e && e.message || e)) })
+})()
+</script>
+</body>
+</html>

@@ -423,6 +423,17 @@ function initCanvasExtraEndpoints(ctx, webServer) {
       } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
     }}))
   })
+  // UI 话布（2026-11-03）：整页入口 ✓ 浏览器直接打开 /api/canvas/ui
+  //   页面自己会去调 /api/canvas/list|read|write ✓ 不新增数据通道 ✓
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui', handler: async (req, res) => {
+    try {
+      const pagePath = new URL('../lib/ui/ui-page.html', import.meta.url)
+      const html = nodefs.readFileSync(pagePath, 'utf8')
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+      res.end(html)
+    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+  }}))
+
   ;['ccv-logic.js', 'doc-model.js', 'selref.js', 'viewer-md.js'].forEach(function (modFile) {
     ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/' + modFile, handler: async (req, res) => {
       try {
