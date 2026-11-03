@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UI 话布 · 视图原型（用真实的渲染器跑）</title>
+<style>
+  html,body{height:100%;margin:0;background:#e8eaee}
+  .wrap{display:flex;gap:24px;justify-content:center;padding:24px;height:calc(100% - 48px)}
+  .frame{width:420px;height:100%;min-height:560px;border:1px solid #d6dae0;border-radius:14px;
+         overflow:hidden;background:#fff;box-shadow:0 10px 30px rgba(16,24,40,.12)}
+  .tip{position:fixed;left:0;right:0;bottom:0;background:rgba(28,31,35,.9);color:#c9cdd2;
+       font-size:11px;padding:6px 12px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap"><div class="frame" id="host"></div></div>
+<div class="tip">真实交互：点卡片里的元素 → 底部浮出输入框 → 写一句 → 回车 → 下方「待改」立刻多一条（数据只存在内存，刷新即还原）</div>
+
+<script src="../lib/ui/ui-canvas.js"></script>
+<script src="../lib/ui/ui-view.js"></script>
+<script>
+const DOC = {
+  path: 'canvas-docs/UI-示例-登录页.md',
+  title: 'UI 示例 · 登录页',
+  md: [
+    '# UI 示例 · 登录页',
+    '',
+    '## 页面清单',
+    '',
+    '| id | 标题 | origin | 尺寸 | 状态 |',
+    '|----|------|--------|------|------|',
+    '| login | 登录 | new | [400,900] | 有稿 |',
+    '| main | 主面板 | existing:侧边栏 | [400,900] | 有稿 |',
+    '',
+    '## 一、登录页',
+    '',
+    '```ui',
+    JSON.stringify({
+      screen: 'login', platform: 'web', size: [400, 900],
+      theme: { bg: 'bg-layer' },
+      root: {
+        type: 'col', pad: 24, gap: 16, justify: 'center', children: [
+          { type: 'text', id: 'title', text: '欢迎回来', role: 'h1' },
+          { type: 'text', id: 'sub', text: '登录后继续上次的草稿', role: 'hint' },
+          { type: 'input', id: 'email', label: '邮箱', hint: 'you@example.com' },
+          { type: 'input', id: 'password', label: '密码', secure: true },
+          { type: 'button', id: 'submit', text: '登录', variant: 'primary', full: true },
+          { type: 'text', id: 'forgot', text: '忘记密码？', role: 'caption', align: 'center' }
+        ]
+      }
+    }, null, 1),
+    '```',
+    '',
+    '### 交付说明：登录页',
+    '- 组件映射：email → 邮箱输入；password → 密码输入（secure）；submit → 主按钮',
+    '',
+    '## 二、主面板',
+    '',
+    '```ui',
+    JSON.stringify({
+      screen: 'main', platform: 'web', size: [400, 900],
+      theme: { bg: 'bg-layer' },
+      root: {
+        type: 'col', pad: 16, gap: 10, children: [
+          { type: 'row', justify: 'space-between', children: [
+            { type: 'text', id: 'ttl', text: '话布', role: 'h2' },
+            { type: 'icon', id: 'gear', name: 'settings' }
+          ]},
+          { type: 'input', id: 'q', hint: '搜索话布 / 命令…' },
+          { type: 'card', id: 'c1', pad: 12, gap: 4, children: [
+            { type: 'text', id: 't1', text: 'UI 设计规范', role: 'body' },
+            { type: 'text', id: 'm1', text: 'v4 · 11 分钟前', role: 'caption' }
+          ]},
+          { type: 'card', id: 'c2', pad: 12, gap: 4, children: [
+            { type: 'text', id: 't2', text: '话布编辑器内核重构方案', role: 'body' },
+            { type: 'text', id: 'm2', text: 'v3 · 昨天', role: 'caption' }
+          ]},
+          { type: 'switch', id: 'sw', label: '消息通知', on: true },
+          { type: 'divider', id: 'd1' },
+          { type: 'button', id: 'new', text: '新建话布', variant: 'primary', full: true }
+        ]
+      }
+    }, null, 1),
+    '```',
+    '',
+    '### 交付说明：主面板',
+    '- 组件映射：q → 搜索输入；c1/c2 → 文档卡片；new → 主按钮',
+    ''
+  ].join('\n')
+};
+
+const view = window.__ccvUiView.mount(document.getElementById('host'), {
+  docs: [DOC],
+  onSave: function (path, md, done) { console.log('[保存]', path, md.length, '字'); done(null); }
+});
+</script>
+</body>
+</html>
