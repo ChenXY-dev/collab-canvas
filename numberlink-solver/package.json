@@ -1,0 +1,14 @@
+{
+  "name": "j3-numberlink-solver",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "剑三解阵 / Numberlink 自动求解器",
+  "main": "solve.js",
+  "scripts": {
+    "solve": "node solve.js"
+  },
+  "dependencies": {
+    "pngjs": "^7.0.0"
+  }
+}

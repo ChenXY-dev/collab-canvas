@@ -1,0 +1,1791 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#0b1118">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="解阵">
+<meta name="application-name" content="解阵">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='36' fill='%230b1118'/%3E%3Cpath d='M34 46h50v26h30V46h32' fill='none' stroke='%2363c8ff' stroke-width='13' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M34 134h22V96h34v26h26v-40h30' fill='none' stroke='%235fe39a' stroke-width='13' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<meta name="version" content="2.1.1">
+<title>解阵 · 自动求解器 v2.1.1</title>
+<style>
+  :root {
+    --bg: #0b1118;
+    --bg2: #101b25;
+    --card: #152330;
+    --card2: #1b2c3b;
+    --line: #2e4354;
+    --text: #e8f1f7;
+    --muted: #8fa5b6;
+    --accent: #5fe39a;
+    --accent2: #63c8ff;
+    --danger: #ff7b7b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(900px 500px at 50% -10%, #1b3448 0%, transparent 60%),
+      radial-gradient(700px 400px at 100% 100%, #14252f 0%, transparent 55%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    width: min(980px, 100%);
+    margin: 0 auto;
+    padding: 28px 18px 42px;
+  }
+  header { text-align: center; margin: 10px 0 24px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    color: var(--accent2); font-size: 12px; letter-spacing: .18em;
+    opacity: .9;
+  }
+  h1 {
+    margin: 8px 0 6px;
+    font-size: clamp(26px, 4vw, 42px);
+    letter-spacing: .04em;
+    font-weight: 800;
+  }
+  h1 span {
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { color: var(--muted); font-size: 14px; margin: 0; }
+  .card {
+    background: linear-gradient(180deg, rgba(27,44,59,.92), rgba(21,35,48,.92));
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 18px 50px rgba(0,0,0,.28);
+    padding: 18px;
+    margin: 14px 0;
+  }
+  .drop-zone {
+    position: relative;
+    border: 1.5px dashed #3b566b;
+    border-radius: 14px;
+    padding: 38px 18px;
+    text-align: center;
+    cursor: pointer;
+    background:
+      radial-gradient(400px 180px at 50% 0%, rgba(99,200,255,.08), transparent 70%),
+      rgba(9,20,28,.35);
+    transition: border-color .2s, background .2s, transform .2s;
+    outline: none;
+  }
+  .drop-zone:hover, .drop-zone:focus-visible, .drop-zone.drag {
+    border-color: var(--accent2);
+    background:
+      radial-gradient(400px 180px at 50% 0%, rgba(99,200,255,.16), transparent 70%),
+      rgba(9,20,28,.5);
+  }
+  .drop-zone.drag { transform: scale(1.006); }
+  .drop-icon {
+    width: 58px; height: 58px; margin: 0 auto 12px;
+    display: grid; place-items: center;
+    border-radius: 16px;
+    background: linear-gradient(145deg, #1c3a4f, #12222e);
+    border: 1px solid #35536a;
+    color: var(--accent2);
+    font-size: 26px;
+  }
+  .drop-title { font-size: 18px; font-weight: 700; }
+  .drop-hint {
+    margin-top: 10px; font-size: 11.5px; color: #6f8799;
+    border-top: 1px dashed rgba(99,200,255,.18); padding-top: 9px;
+  }
+  .drop-sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .status { min-height: 22px; margin-top: 12px; font-size: 13px; color: var(--muted); text-align: center; }
+  .status.error { color: var(--danger); }
+  .status.ok { color: var(--accent); }
+  .spinner {
+    display: inline-block; width: 13px; height: 13px; margin-right: 6px;
+    border: 2px solid rgba(255,255,255,.22); border-top-color: var(--accent2);
+    border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
+  }
+  .meta { color: var(--muted); font-size: 13px; }
+  .meta b { color: var(--text); font-weight: 700; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button {
+    font: inherit; color: var(--text); cursor: pointer;
+    border: 1px solid #3a566c; border-radius: 10px;
+    background: linear-gradient(180deg, #20384a, #172a38);
+    padding: 8px 13px; font-size: 13px;
+    transition: border-color .15s, transform .15s, background .15s;
+  }
+  button:hover { border-color: var(--accent2); transform: translateY(-1px); }
+  button.primary {
+    border-color: #2c7d5a;
+    background: linear-gradient(180deg, #1d5a43, #174735);
+    color: #dffcef;
+  }
+  button.primary:hover { border-color: var(--accent); }
+  button.ghost { background: transparent; }
+  .canvas-wrap {
+    display: grid; place-items: center;
+    background: rgba(5,12,18,.45);
+    border: 1px solid #24394a;
+    border-radius: 14px;
+    padding: 10px;
+    overflow: auto;
+  }
+  canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 10px;
+    background: #0b141c;
+  }
+  .paths { margin-top: 12px; display: grid; gap: 8px; }
+  .path-row {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 9px 11px; border-radius: 10px;
+    background: rgba(8,18,26,.45); border: 1px solid #24394a;
+    font-size: 12.5px;
+  }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto;
+    margin-top: 6px; box-shadow: 0 0 10px currentColor;
+  }
+  .path-body { min-width: 0; }
+  .path-title { font-weight: 700; margin-bottom: 1px; }
+  .path-coords { color: var(--muted); word-break: break-all; }
+  details.manual summary {
+    cursor: pointer; font-weight: 700; color: #cfe3f0;
+    list-style: none; display: flex; align-items: center; gap: 8px;
+  }
+  details.manual summary::-webkit-details-marker { display: none; }
+  details.manual summary::before {
+    content: "＋"; color: var(--accent2); font-weight: 800;
+  }
+  details.manual[open] summary::before { content: "－"; }
+  details.manual p { color: var(--muted); font-size: 13px; margin: 10px 0; }
+  .manual-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin: 12px 0 4px;
+  }
+  .manual-toolbar label {
+    display: inline-flex; align-items: center; gap: 8px;
+    color: var(--muted); font-size: 13px;
+  }
+  select {
+    font: inherit; color: var(--text); cursor: pointer;
+    border: 1px solid #3a566c; border-radius: 9px;
+    background: #10202c; padding: 7px 10px; outline: none;
+  }
+  select:focus { border-color: var(--accent2); }
+  .manual-help {
+    color: var(--muted); font-size: 12.5px; line-height: 1.7;
+    margin: 8px 0 12px;
+  }
+  .manual-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--n), 1fr);
+    gap: 5px;
+    width: min(430px, 100%);
+    margin: 0 auto;
+  }
+  .manual-cell {
+    aspect-ratio: 1;
+    min-width: 0;
+    border-radius: 8px;
+    border: 1px solid #2b4051;
+    background: #0a151d;
+    color: #d9e7f0;
+    font: 700 15px/1 "Microsoft YaHei", system-ui, sans-serif;
+    display: grid; place-items: center;
+    cursor: pointer;
+    padding: 0;
+    transition: border-color .12s, background .12s, transform .12s;
+  }
+  .manual-cell:hover { border-color: var(--accent2); transform: translateY(-1px); }
+  .manual-cell.filled {
+    border-color: rgba(255,255,255,.55);
+    color: #07131b;
+    text-shadow: none;
+  }
+  button:disabled {
+    opacity: .45; cursor: not-allowed; transform: none !important;
+    border-color: #31485a !important;
+  }
+  .manual-actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  #manualStatus { font-size: 12.5px; color: var(--muted); }
+  #manualStatus.error { color: var(--danger); }
+  footer { text-align: center; color: #647d8e; font-size: 12px; margin-top: 18px; }
+  .hidden { display: none !important; }
+  @media (max-width: 560px) {
+    .app { padding: 18px 12px 30px; }
+    .card { padding: 14px; border-radius: 14px; }
+    .drop-zone { padding: 30px 12px; }
+    .toolbar { align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="eyebrow"><span>◆</span> NUMBERLINK SOLVER · v2.1.1</div>
+    <h1>解阵 <span>自动求解器</span></h1>
+    <p class="sub">拖入截图或照片，自动识别几×几棋盘、圆点颜色，并重绘成干净棋盘。完全离线运行，不上传图片。</p>
+  </header>
+
+  <section id="dropCard" class="card">
+    <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="选择解阵截图">
+      <div class="drop-icon">⌁</div>
+      <div class="drop-title">拖入截图或照片</div>
+      <div class="drop-sub">或点击选择文件 · 也支持 Ctrl+V 粘贴</div>
+      <div class="drop-hint">
+        iPhone：在 Safari 里点这里可选「照片图库 / 拍照 / 选取文件」。<br>
+        拍照会自动识别几×几、圆点颜色，重绘成干净棋盘；尽量正对屏幕、避免反光。
+      </div>
+    </div>
+    <input id="fileInput" type="file" accept="image/*" hidden>
+    <div id="status" class="status"></div>
+  </section>
+
+  <section id="resultCard" class="card hidden">
+    <div class="toolbar">
+      <div id="meta" class="meta"></div>
+      <div class="actions">
+        <button id="downloadPng" class="primary">下载答案 PNG</button>
+        <button id="resetBtn" class="ghost">换一张</button>
+      </div>
+    </div>
+    <div class="canvas-wrap"><canvas id="canvas"></canvas></div>
+    <div id="paths" class="paths"></div>
+  </section>
+
+  <details id="manualCard" class="card manual">
+    <summary>识别失败？手动摆棋盘</summary>
+    <div class="manual-toolbar">
+      <label>棋盘大小
+        <select id="manualSize">
+          <option value="4">4 × 4</option>
+          <option value="5">5 × 5</option>
+          <option value="6">6 × 6</option>
+          <option value="7" selected>7 × 7</option>
+          <option value="8">8 × 8</option>
+          <option value="9">9 × 9</option>
+          <option value="10">10 × 10</option>
+        </select>
+      </label>
+      <button id="manualClear" class="ghost" type="button">清空</button>
+    </div>
+    <p class="manual-help">点格子放端点：第 1、2 个是 <b>A</b>，第 3、4 个是 <b>B</b>，第 5、6 个是 <b>C</b>，依次类推；再点一次已放的点可以取消。至少放 2 对（A、B）才能求解。</p>
+    <div id="manualGrid" class="manual-grid" style="--n:7"></div>
+    <div class="manual-actions">
+      <button id="manualSolve" class="primary" type="button" disabled>求解这个棋盘</button>
+      <span id="manualStatus">已放 0 个点</span>
+    </div>
+  </details>
+
+  <footer>v2.1.1 · 单文件网页 · 可离线使用 · 发给别人直接打开即可</footer>
+</div>
+
+<script>
+'use strict';
+
+/* =========================================================
+   1. 截图识别：亮色圆点 -> 连通块 -> 等距网格 -> 色相分组
+   ========================================================= */
+
+function otsuHist(hist, total) {
+  let sum = 0;
+  for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0, wB = 0, best = 0, bestVar = -1;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (!wB) continue;
+    const wF = total - wB;
+    if (!wF) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > bestVar) { bestVar = between; best = t; }
+  }
+  return best;
+}
+
+function cluster1D(items, getValue, tol) {
+  const sorted = [...items].sort((a, b) => getValue(a) - getValue(b));
+  const clusters = [];
+  for (const item of sorted) {
+    const v = getValue(item);
+    let target = null;
+    for (let i = clusters.length - 1; i >= 0; i--) {
+      if (Math.abs(v - clusters[i].mean) <= tol) { target = clusters[i]; break; }
+      if (v - clusters[i].mean > tol) break;
+    }
+    if (target) {
+      target.items.push(item);
+      target.sum += v;
+      target.mean = target.sum / target.items.length;
+    } else {
+      clusters.push({ items: [item], sum: v, mean: v });
+    }
+  }
+  return clusters;
+}
+
+function rgbToHsv(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d > 0) {
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s: mx === 0 ? 0 : d / mx, v: mx };
+}
+
+function hueDistance(a, b) {
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+function hsvToCss(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) { r = c; g = x; }
+  else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; }
+  else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  const to = v => Math.round((v + m) * 255).toString(16).padStart(2, '0');
+  return `#${to(r)}${to(g)}${to(b)}`;
+}
+
+function detectPuzzle(imageData, W, H) {
+  const data = imageData.data;
+  const N = W * H;
+  const maxVals = new Uint8Array(N);
+  for (let i = 0, p = 0; i < N; i++, p += 4) {
+    maxVals[i] = Math.max(data[p], data[p + 1], data[p + 2]);
+  }
+
+  const hist = new Uint32Array(256);
+  let sampleCount = 0;
+  for (let y = (H * 0.05) | 0; y < H * 0.95; y += 2) {
+    for (let x = (W * 0.05) | 0; x < W * 0.95; x += 2) {
+      hist[maxVals[y * W + x]]++;
+      sampleCount++;
+    }
+  }
+  const threshold = Math.max(70, Math.min(110, otsuHist(hist, sampleCount)));
+
+  const mask = new Uint8Array(N);
+  for (let i = 0; i < N; i++) if (maxVals[i] > threshold) mask[i] = 1;
+
+  const seen = new Uint8Array(N);
+  const candidates = [];
+  const stack = [];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const start = y * W + x;
+      if (!mask[start] || seen[start]) continue;
+      stack.length = 0;
+      stack.push(start);
+      seen[start] = 1;
+      let area = 0, sx = 0, sy = 0;
+      let minX = x, maxX = x, minY = y, maxY = y;
+      while (stack.length) {
+        const q = stack.pop();
+        const qx = q % W, qy = (q / W) | 0;
+        area++; sx += qx; sy += qy;
+        if (qx < minX) minX = qx;
+        if (qx > maxX) maxX = qx;
+        if (qy < minY) minY = qy;
+        if (qy > maxY) maxY = qy;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = qx + dx, ny = qy + dy;
+            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+            const ni = ny * W + nx;
+            if (mask[ni] && !seen[ni]) { seen[ni] = 1; stack.push(ni); }
+          }
+        }
+      }
+      const bw = maxX - minX + 1, bh = maxY - minY + 1;
+      const aspect = bw / bh;
+      const fill = area / (bw * bh);
+      if (area >= 12 && area <= 1200 && bw >= 5 && bh >= 5 && bw <= 42 && bh <= 42 &&
+          aspect >= 0.4 && aspect <= 2.5 && fill >= 0.2) {
+        candidates.push({ cx: sx / area, cy: sy / area, area, bw, bh });
+      }
+    }
+  }
+
+  if (candidates.length < 12) {
+    throw new Error(`只找到 ${candidates.length} 个圆形候选点，截图可能太暗或被裁剪`);
+  }
+
+  const tol = Math.max(5, Math.min(10, Math.min(W, H) * 0.014));
+  const yClusters = cluster1D(candidates, c => c.cy, tol).filter(c => c.items.length >= 3);
+
+  let bestRows = null, bestScore = -1;
+  for (let i = 0; i < yClusters.length; i++) {
+    for (let j = i + 3; j < yClusters.length; j++) {
+      const rows = yClusters.slice(i, j + 1);
+      if (rows.some(r => r.items.length < 3)) continue;
+      const means = rows.map(r => r.mean);
+      const gaps = [];
+      for (let t = 1; t < means.length; t++) gaps.push(means[t] - means[t - 1]);
+      const avg = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+      if (avg < 8) continue;
+      const maxDev = Math.max(...gaps.map(g => Math.abs(g - avg)));
+      if (maxDev > avg * 0.18) continue;
+      const score = rows.length * 1000 + rows.reduce((a, r) => a + r.items.length, 0);
+      if (score > bestScore) { bestScore = score; bestRows = rows; }
+    }
+  }
+  if (!bestRows) throw new Error('无法识别网格行，请确认截图包含完整棋盘');
+
+  const rowItems = bestRows.map(r => r.items);
+  const rowsCount = rowItems.length;
+  const allInRows = rowItems.flat();
+
+  const xClusters = cluster1D(allInRows, c => c.cx, tol);
+  const colCandidates = xClusters.map(c => {
+    const rowSet = new Set();
+    for (const item of c.items) {
+      let best = -1, bestD = Infinity;
+      for (let r = 0; r < rowsCount; r++) {
+        const d = Math.abs(item.cy - bestRows[r].mean);
+        if (d < bestD) { bestD = d; best = r; }
+      }
+      if (best >= 0 && bestD <= tol * 1.5) rowSet.add(best);
+    }
+    return { ...c, coverage: rowSet.size };
+  }).filter(c => c.coverage >= Math.max(3, Math.ceil(rowsCount * 0.7)));
+
+  if (colCandidates.length < 3) throw new Error('无法识别网格列，请确认截图完整');
+
+  const colsCount = colCandidates.length;
+  const rowCenters = bestRows.map(r => r.mean);
+  const colCenters = colCandidates.map(c => c.mean);
+
+  const cellCandidates = Array.from({ length: rowsCount }, () => Array(colsCount).fill(null));
+  for (let r = 0; r < rowsCount; r++) {
+    for (let c = 0; c < colsCount; c++) {
+      let best = null, bestD = Infinity;
+      for (const item of allInRows) {
+        const d = Math.hypot(item.cx - colCenters[c], item.cy - rowCenters[r]);
+        if (d < bestD) { bestD = d; best = item; }
+      }
+      if (best && bestD <= tol * 1.8) cellCandidates[r][c] = best;
+    }
+  }
+  if (cellCandidates.flat().some(x => !x)) throw new Error('网格交点上缺少圆点，截图可能不完整');
+
+  const spacing = Math.min(
+    colCenters.length > 1 ? (colCenters[colCenters.length - 1] - colCenters[0]) / (colCenters.length - 1) : 10,
+    rowCenters.length > 1 ? (rowCenters[rowCenters.length - 1] - rowCenters[0]) / (rowCenters.length - 1) : 10
+  );
+  const ringOuter = Math.max(4, spacing * 0.3);
+  const cellColors = [];
+
+  for (let r = 0; r < rowsCount; r++) {
+    cellColors[r] = [];
+    for (let c = 0; c < colsCount; c++) {
+      const center = cellCandidates[r][c];
+      const cx = center.cx, cy = center.cy;
+      let sr = 0, sg = 0, sb = 0, n = 0;
+      const radius = Math.ceil(ringOuter + 2);
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 4 || d2 > (ringOuter + 2) * (ringOuter + 2)) continue;
+          const x = Math.round(cx + dx), y = Math.round(cy + dy);
+          if (x < 0 || y < 0 || x >= W || y >= H) continue;
+          const p = (y * W + x) * 4;
+          const rr = data[p], gg = data[p + 1], bb = data[p + 2];
+          if (Math.max(rr, gg, bb) > 120) { sr += rr; sg += gg; sb += bb; n++; }
+        }
+      }
+      if (n < 4) { cellColors[r][c] = null; continue; }
+      const rgb = [Math.round(sr / n), Math.round(sg / n), Math.round(sb / n)];
+      const hsv = rgbToHsv(...rgb);
+      // 小圆点的彩色光晕会和白色高光平均，饱和度可能只有 0.2 左右；
+      // 灰色圆点没有亮环像素，不会进入这个分支。
+      cellColors[r][c] = hsv.s >= 0.14 && hsv.v >= 0.3 ? { rgb, hsv } : null;
+    }
+  }
+
+  const colored = [];
+  for (let r = 0; r < rowsCount; r++) {
+    for (let c = 0; c < colsCount; c++) {
+      const v = cellColors[r][c];
+      if (v) colored.push({ r, c, ...v });
+    }
+  }
+  if (colored.length < 4) throw new Error('彩色端点太少，无法识别颜色');
+
+  const hueClusters = [];
+  for (const item of [...colored].sort((a, b) => a.hsv.h - b.hsv.h)) {
+    let target = null;
+    for (const cl of hueClusters) {
+      if (hueDistance(item.hsv.h, cl.hue) <= 24) { target = cl; break; }
+    }
+    if (target) target.items.push(item);
+    else hueClusters.push({ hue: item.hsv.h, items: [item] });
+  }
+  for (const cl of hueClusters) {
+    const sin = cl.items.reduce((s, x) => s + Math.sin(x.hsv.h * Math.PI / 180), 0);
+    const cos = cl.items.reduce((s, x) => s + Math.cos(x.hsv.h * Math.PI / 180), 0);
+    cl.hue = ((Math.atan2(sin, cos) * 180 / Math.PI) + 360) % 360;
+  }
+  const bad = hueClusters.filter(cl => cl.items.length !== 2);
+  if (bad.length) {
+    throw new Error('颜色分组异常：' + bad.map(cl =>
+      `色相 ${cl.hue.toFixed(0)}° 有 ${cl.items.length} 个点`).join('，'));
+  }
+
+  const grid = Array.from({ length: rowsCount }, () => Array(colsCount).fill(-1));
+  const colors = hueClusters.map((cl, id) => {
+    for (const item of cl.items) grid[item.r][item.c] = id;
+    const avg = cl.items.reduce((a, x) => [a[0] + x.rgb[0], a[1] + x.rgb[1], a[2] + x.rgb[2]], [0, 0, 0])
+      .map(v => Math.round(v / cl.items.length));
+    const hsv = rgbToHsv(...avg);
+    return { id, hue: cl.hue, rgb: avg, css: hsvToCss(hsv.h, Math.max(0.78, hsv.s), 0.68) };
+  });
+
+  return { rows: rowsCount, cols: colsCount, rowCenters, colCenters, grid, colors, threshold };
+}
+
+/**
+ * Photo fallback.
+ *
+ * A photo of a monitor has perspective, glare and very bright grid lines, so the
+ * component-based detector above fails. This path instead:
+ *   1. finds the bright square board frame,
+ *   2. detects bright dot centres as local maxima,
+ *   3. groups them into rows/columns,
+ *   4. classifies the two green/blue/yellow/red endpoints by hue.
+ * It returns the cropped board canvas, so the answer is drawn on the photo.
+ */
+function detectPhotoPuzzle(src) {
+  const fullCtx = src.getContext('2d', { willReadFrequently: true });
+  const full = fullCtx.getImageData(0, 0, src.width, src.height);
+  const W = src.width, H = src.height, data = full.data, N = W * H;
+
+  // 1. Board frame: largest bright, low-saturation, square-ish blob.
+  const mask = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const q = i * 4, r = data[q], g = data[q + 1], b = data[q + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx > 70 && mx - mn < 70) mask[i] = 1;
+  }
+  const seen = new Uint8Array(N);
+  let board = null;
+  const stack = [];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const st = y * W + x;
+      if (!mask[st] || seen[st]) continue;
+      stack.length = 0;
+      stack.push(st);
+      seen[st] = 1;
+      let area = 0, minx = x, maxx = x, miny = y, maxy = y;
+      while (stack.length) {
+        const q = stack.pop(), qx = q % W, qy = (q / W) | 0;
+        area++;
+        if (qx < minx) minx = qx;
+        if (qx > maxx) maxx = qx;
+        if (qy < miny) miny = qy;
+        if (qy > maxy) maxy = qy;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = qx + dx, ny = qy + dy;
+            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+            const ni = ny * W + nx;
+            if (mask[ni] && !seen[ni]) { seen[ni] = 1; stack.push(ni); }
+          }
+        }
+      }
+      const bw = maxx - minx + 1, bh = maxy - miny + 1;
+      const aspect = bw / bh;
+      if (area > W * H * 0.08 && bw > Math.min(W, H) * 0.25 && bh > Math.min(W, H) * 0.25 &&
+          aspect > 0.7 && aspect < 1.4) {
+        if (!board || area > board.area) board = { area, minx, miny, maxx, maxy };
+      }
+    }
+  }
+  if (!board) {
+    // No clear frame (e.g. a tight crop of a bright screen): use the central
+    // square, where the puzzle always sits in this game.
+    const s = Math.round(Math.min(W, H) * 0.85);
+    board = {
+      minx: Math.round((W - s) / 2),
+      miny: Math.round((H - s) / 2),
+      maxx: Math.round((W + s) / 2) - 1,
+      maxy: Math.round((H + s) / 2) - 1,
+    };
+  }
+
+  const x0 = Math.max(0, board.minx - 4);
+  const y0 = Math.max(0, board.miny - 4);
+  const x1 = Math.min(W - 1, board.maxx + 4);
+  const y1 = Math.min(H - 1, board.maxy + 4);
+  const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+
+  const crop = document.createElement('canvas');
+  crop.width = cw;
+  crop.height = ch;
+  const cctx = crop.getContext('2d', { willReadFrequently: true });
+  cctx.drawImage(src, x0, y0, cw, ch, 0, 0, cw, ch);
+  const cdata = cctx.getImageData(0, 0, cw, ch).data;
+
+  // 2. Local-maxima dot detector.
+  const gray = new Float32Array(cw * ch);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const q = (y * cw + x) * 4;
+      gray[y * cw + x] = 0.299 * cdata[q] + 0.587 * cdata[q + 1] + 0.114 * cdata[q + 2];
+    }
+  }
+  const blur = new Float32Array(cw * ch);
+  for (let y = 1; y < ch - 1; y++) {
+    for (let x = 1; x < cw - 1; x++) {
+      let s = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) s += gray[(y + dy) * cw + x + dx];
+      }
+      blur[y * cw + x] = s / 9;
+    }
+  }
+
+  const R = Math.max(6, Math.round(Math.min(cw, ch) * 0.008));
+  const threshold = 140;
+  let peaks = [];
+  for (let y = R; y < ch - R; y++) {
+    for (let x = R; x < cw - R; x++) {
+      const v = blur[y * cw + x];
+      if (v < threshold) continue;
+      let ok = true;
+      for (let dy = -R; dy <= R && ok; dy++) {
+        for (let dx = -R; dx <= R; dx++) {
+          if (!dx && !dy) continue;
+          if (blur[(y + dy) * cw + x + dx] > v) { ok = false; break; }
+        }
+      }
+      if (ok) peaks.push({ x, y, v });
+    }
+  }
+  peaks.sort((a, b) => b.v - a.v);
+  const nms = Math.max(12, Math.round(Math.min(cw, ch) * 0.028));
+  const keep = [];
+  for (const pk of peaks) {
+    if (keep.every(k => Math.hypot(k.x - pk.x, k.y - pk.y) > nms)) keep.push(pk);
+  }
+  if (keep.length < 16) throw new Error('照片里找到的圆点太少');
+
+  // 3. Rows.
+  const sorted = [...keep].sort((a, b) => a.y - b.y);
+  const rowTol = Math.max(15, Math.round(Math.min(cw, ch) * 0.03));
+  const rows = [];
+  for (const pk of sorted) {
+    let r = rows[rows.length - 1];
+    if (r && Math.abs(pk.y - r.mean) <= rowTol) {
+      r.items.push(pk);
+      r.mean = r.items.reduce((s, q) => s + q.y, 0) / r.items.length;
+    } else {
+      rows.push({ mean: pk.y, items: [pk] });
+    }
+  }
+  const goodRows = rows
+    .map(r => ({
+      ...r,
+      items: r.items.filter(p => p.x > cw * 0.08 && p.x < cw * 0.92).sort((a, b) => a.x - b.x),
+    }))
+    .filter(r => r.items.length >= 4);
+  if (goodRows.length < 4) throw new Error('照片里的圆点行数不够');
+
+  // 4. Find the best N×N lattice. A photo can contain text rows too, so score
+  //    complete square grids with regular row/column spacing instead of simply
+  //    taking the most common row length.
+  let bestGrid = null;
+  for (let n = 4; n <= 10; n++) {
+    const candidates = goodRows.filter(r => Math.abs(r.items.length - n) <= 1);
+    if (candidates.length < n) continue;
+    for (let start = 0; start + n <= candidates.length; start++) {
+      const group = candidates.slice(start, start + n);
+      const ys = group.map(r => r.mean);
+      const yGaps = [];
+      for (let t = 1; t < n; t++) yGaps.push(ys[t] - ys[t - 1]);
+      const yAvg = yGaps.reduce((a, b) => a + b, 0) / yGaps.length;
+      if (yAvg < 8) continue;
+      const yDev = Math.max(...yGaps.map(g => Math.abs(g - yAvg)));
+      if (yDev > yAvg * 0.25) continue;
+
+      const cols = [];
+      let missingCells = 0;
+      for (let c = 0; c < n; c++) {
+        const xs = group.map(r => (r.items[c] ? r.items[c].x : null)).filter(v => v != null).sort((a, b) => a - b);
+        if (!xs.length) { cols.push(null); continue; }
+        cols.push(xs[Math.floor(xs.length / 2)]);
+        missingCells += n - xs.length;
+      }
+      if (cols.some(x => x == null)) continue;
+      const xGaps = [];
+      for (let t = 1; t < n; t++) xGaps.push(cols[t] - cols[t - 1]);
+      const xAvg = xGaps.reduce((a, b) => a + b, 0) / xGaps.length;
+      if (xAvg < 8) continue;
+      const xDev = Math.max(...xGaps.map(g => Math.abs(g - xAvg)));
+      if (xDev > xAvg * 0.25) continue;
+
+      const score = n * n * 100 - missingCells * 40 - (yDev / yAvg) * 100 - (xDev / xAvg) * 100;
+      if (!bestGrid || score > bestGrid.score) {
+        bestGrid = { n, group, cols, score };
+      }
+    }
+  }
+  let size, colCenters, rowCenters;
+  if (bestGrid) {
+    size = bestGrid.n;
+    colCenters = bestGrid.cols;
+    rowCenters = bestGrid.group.map(r => r.mean);
+  } else {
+    // Close-up photos (especially 5×5) can have so much screen texture that
+    // row clustering finds extra points. Search an axis-aligned 5×5 lattice
+    // directly against the bright peaks instead.
+    const n = 5;
+    let five = null;
+    const minSide = Math.min(cw, ch);
+    for (let step = Math.floor(minSide / 14); step <= Math.ceil(minSide / 4); step += 2) {
+      const tol = step * 0.13;
+      for (const origin of keep) {
+        const x0 = origin.x, y0 = origin.y;
+        if (x0 + (n - 1) * step >= cw || y0 + (n - 1) * step >= ch) continue;
+        const cx = x0 + (n - 1) * step / 2;
+        const cy = y0 + (n - 1) * step / 2;
+        if (Math.abs(cx - cw / 2) > cw * 0.2 || Math.abs(cy - ch / 2) > ch * 0.2) continue;
+        let hit = 0, score = 0;
+        for (let r = 0; r < n && hit === r * n; r++) {
+          for (let c = 0; c < n; c++) {
+            const gx = x0 + c * step, gy = y0 + r * step;
+            let bd = Infinity, bp = null;
+            for (const pk of keep) {
+              const d = Math.hypot(pk.x - gx, pk.y - gy);
+              if (d < bd) { bd = d; bp = pk; }
+            }
+            if (bd <= tol) { hit++; score += bp.v; }
+            else break;
+          }
+        }
+        if (hit === n * n) {
+          score -= (Math.abs(cx - cw / 2) + Math.abs(cy - ch / 2)) * 0.2;
+          if (!five || score > five.score) five = { step, x0, y0, score };
+        }
+      }
+    }
+    if (!five) throw new Error('无法确定棋盘大小');
+    size = n;
+    // Refine each synthetic intersection to its nearest bright peak. The
+    // lattice search only needs to be approximately right; snapping to the
+    // actual dot centres keeps colour sampling away from the glow edges.
+    const xsByCol = Array.from({ length: n }, () => []);
+    const ysByRow = Array.from({ length: n }, () => []);
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const gx = five.x0 + c * five.step, gy = five.y0 + r * five.step;
+        let bd = Infinity, bp = null;
+        for (const pk of keep) {
+          const d = Math.hypot(pk.x - gx, pk.y - gy);
+          if (d < bd) { bd = d; bp = pk; }
+        }
+        if (bp && bd <= five.step * 0.22) {
+          xsByCol[c].push(bp.x);
+          ysByRow[r].push(bp.y);
+        }
+      }
+    }
+    const middle = arr => {
+      const sorted = [...arr].sort((a, b) => a - b);
+      return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
+    };
+    colCenters = Array.from({ length: n }, (_, c) =>
+      middle(xsByCol[c]) ?? five.x0 + c * five.step);
+    rowCenters = Array.from({ length: n }, (_, r) =>
+      middle(ysByRow[r]) ?? five.y0 + r * five.step);
+  }
+
+  // 6. Colour classification.
+  // Photos of a screen wash out green/blue, so use two strong cues:
+  //   - the coloured endpoints have a much brighter centre than empty dots;
+  //   - green has G > B, blue has B > G, yellow has R > G and a high R-B.
+  function classify(cx, cy) {
+    let csum = 0, cn = 0;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const x = Math.round(cx + dx), y = Math.round(cy + dy);
+        if (x < 0 || y < 0 || x >= cw || y >= ch) continue;
+        const q = (y * cw + x) * 4;
+        csum += Math.max(cdata[q], cdata[q + 1], cdata[q + 2]);
+        cn++;
+      }
+    }
+    if (!cn || csum / cn < 236) return null;
+
+    const cellX = size > 1 ? (colCenters[size - 1] - colCenters[0]) / (size - 1) : 10;
+    const cellY = size > 1 ? (rowCenters[size - 1] - rowCenters[0]) / (size - 1) : 10;
+    const radius = Math.max(8, Math.round(Math.min(cellX, cellY) * 0.1));
+    let best = null;
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const d2 = dx * dx + dy * dy;
+        if (d2 > radius * radius) continue;
+        const x = Math.round(cx + dx), y = Math.round(cy + dy);
+        if (x < 0 || y < 0 || x >= cw || y >= ch) continue;
+        const q = (y * cw + x) * 4;
+        const r = cdata[q], g = cdata[q + 1], b = cdata[q + 2];
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        if (mx < 180) continue;
+        const s = mx ? (mx - mn) / mx : 0;
+        if (!best || s > best.s) best = { r, g, b, s, bx: x, by: y };
+      }
+    }
+    if (!best || best.s < 0.02) return null;
+
+    const hsv = rgbToHsv(best.r, best.g, best.b);
+    const { h, s } = hsv;
+    const gb = best.g - best.b;
+    if (h < 25 || h > 335) return { type: 'red' };
+    if (h >= 30 && h < 75 && best.r > best.g && s > 0.3) return { type: 'yellow' };
+    if (gb > 8 && best.g >= best.r - 6) return { type: 'green' };
+    if (gb < -3) return { type: 'blue' };
+    return null;
+  }
+
+  const hueOf = { green: 140, yellow: 45, red: 0, blue: 205 };
+  const grid = Array.from({ length: size }, () => Array(size).fill(-1));
+  const colors = [];
+  const typeToId = new Map();
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const info = classify(colCenters[c], rowCenters[r]);
+      if (!info) continue;
+      if (!typeToId.has(info.type)) {
+        const id = typeToId.size;
+        typeToId.set(info.type, id);
+        const hue = hueOf[info.type];
+        colors.push({ id, hue, css: hsvToCss(hue, 0.85, 0.66), type: info.type });
+      }
+      grid[r][c] = typeToId.get(info.type);
+    }
+  }
+
+  const counts = {};
+  for (const row of grid) for (const v of row) counts[v] = (counts[v] || 0) + 1;
+  const valid = colors.length >= 2 && colors.every(c => counts[c.id] === 2);
+  if (!valid) throw new Error('照片颜色识别失败，请手动输入棋盘');
+
+  return {
+    detection: {
+      rows: size,
+      cols: size,
+      rowCenters,
+      colCenters,
+      grid,
+      colors,
+      threshold,
+      photo: true,
+    },
+    canvas: crop,
+  };
+}
+
+/* =========================================================
+   2. Numberlink 搜索：路径生长 + MRV + 洪水填充剪枝
+   ========================================================= */
+
+function solveNumberlink(grid, options = {}) {
+  const H = grid.length, W = grid[0].length, N = H * W;
+  const maxNodes = options.maxNodes ?? 4000000;
+  const maxMs = options.maxMs ?? 5000;
+  const id = (r, c) => r * W + c;
+
+  const nbrs = new Array(N);
+  for (let r = 0; r < H; r++) {
+    for (let c = 0; c < W; c++) {
+      const out = [];
+      if (r > 0) out.push(id(r - 1, c));
+      if (r + 1 < H) out.push(id(r + 1, c));
+      if (c > 0) out.push(id(r, c - 1));
+      if (c + 1 < W) out.push(id(r, c + 1));
+      nbrs[id(r, c)] = out;
+    }
+  }
+
+  const endpoints = new Map();
+  for (let r = 0; r < H; r++) {
+    for (let c = 0; c < W; c++) {
+      const v = grid[r][c];
+      if (v == null || v < 0) continue;
+      if (!endpoints.has(v)) endpoints.set(v, []);
+      endpoints.get(v).push(id(r, c));
+    }
+  }
+  const colorKeys = [];
+  for (const [key, cells] of endpoints) {
+    if (cells.length !== 2) return { ok: false, error: `颜色 ${key} 有 ${cells.length} 个端点（应为 2 个）` };
+    colorKeys.push(key);
+  }
+  if (!colorKeys.length) return { ok: false, error: '没有找到端点' };
+
+  const K = colorKeys.length;
+  const starts = new Int32Array(K);
+  const ends = new Int32Array(K);
+  for (let k = 0; k < K; k++) {
+    const [a, b] = endpoints.get(colorKeys[k]);
+    starts[k] = a;
+    ends[k] = b;
+  }
+  const startMask = options.startMask ?? 0;
+  for (let k = 0; k < K; k++) {
+    if (startMask & (1 << k)) {
+      const t = starts[k]; starts[k] = ends[k]; ends[k] = t;
+    }
+  }
+
+  const owner = new Int16Array(N).fill(-1);
+  for (let k = 0; k < K; k++) { owner[starts[k]] = k; owner[ends[k]] = k; }
+
+  const head = new Int32Array(starts);
+  const done = new Uint8Array(K);
+  const pathCells = Array.from({ length: K }, (_, k) => [starts[k]]);
+  const mark = new Int32Array(N).fill(-1);
+  let stamp = 0, nodes = 0, solution = null;
+  const startedAt = Date.now();
+
+  function legalMoves(k) {
+    const h = head[k], end = ends[k], moves = [];
+    for (const n of nbrs[h]) {
+      if (n === end) moves.push(n);
+      else if (owner[n] === -1) moves.push(n);
+    }
+    return moves;
+  }
+
+  function reachableFrom(k) {
+    const q = [head[k]];
+    mark[head[k]] = stamp;
+    for (let qi = 0; qi < q.length; qi++) {
+      for (const v of nbrs[q[qi]]) {
+        if (mark[v] !== stamp && owner[v] === -1) { mark[v] = stamp; q.push(v); }
+      }
+    }
+  }
+
+  function canReachEnd(k) {
+    const end = ends[k];
+    if (nbrs[head[k]].includes(end)) return true;
+    for (const v of nbrs[end]) if (mark[v] === stamp) return true;
+    return false;
+  }
+
+  function prune() {
+    for (let k = 0; k < K; k++) {
+      if (done[k]) continue;
+      if (!legalMoves(k).length) return false;
+      stamp++;
+      reachableFrom(k);
+      if (!canReachEnd(k)) return false;
+    }
+    stamp++;
+    const q = [];
+    for (let k = 0; k < K; k++) {
+      if (done[k]) continue;
+      if (mark[head[k]] !== stamp) { mark[head[k]] = stamp; q.push(head[k]); }
+    }
+    for (let qi = 0; qi < q.length; qi++) {
+      for (const v of nbrs[q[qi]]) {
+        if (mark[v] !== stamp && owner[v] === -1) { mark[v] = stamp; q.push(v); }
+      }
+    }
+    for (let i = 0; i < N; i++) if (owner[i] === -1 && mark[i] !== stamp) return false;
+    return true;
+  }
+
+  function search() {
+    nodes++;
+    if (nodes > maxNodes) throw new Error('搜索节点超过上限');
+    if ((nodes & 1023) === 0 && Date.now() - startedAt > maxMs) throw new Error('搜索超时');
+
+    let bestK = -1, bestMoves = null;
+    for (let k = 0; k < K; k++) {
+      if (done[k]) continue;
+      const moves = legalMoves(k);
+      if (!moves.length) return false;
+      if (bestMoves === null || moves.length < bestMoves.length) { bestK = k; bestMoves = moves; }
+    }
+    if (bestK === -1) {
+      for (let i = 0; i < N; i++) if (owner[i] === -1) return false;
+      solution = pathCells.map(p => p.map(cell => [Math.floor(cell / W), cell % W]));
+      return true;
+    }
+
+    const k = bestK;
+    const finish = bestMoves.includes(ends[k]);
+    const ordinary = bestMoves.filter(n => n !== ends[k]);
+    const ordered = finish ? [...ordinary, ends[k]] : ordinary;
+
+    for (const n of ordered) {
+      const oldHead = head[k];
+      if (n === ends[k]) {
+        done[k] = 1; head[k] = n; pathCells[k].push(n);
+        if (prune() && search()) return true;
+        pathCells[k].pop(); head[k] = oldHead; done[k] = 0;
+      } else {
+        owner[n] = k; head[k] = n; pathCells[k].push(n);
+        if (prune() && search()) return true;
+        pathCells[k].pop(); head[k] = oldHead; owner[n] = -1;
+      }
+    }
+    return false;
+  }
+
+  try {
+    const ok = search();
+    if (!ok) return { ok: false, error: '无解（或搜索耗尽）', nodes, ms: Date.now() - startedAt };
+    return { ok: true, paths: solution, colorKeys, nodes, ms: Date.now() - startedAt, cells: N };
+  } catch (err) {
+    return { ok: false, error: err.message, nodes, ms: Date.now() - startedAt };
+  }
+}
+
+function pathScore(result) {
+  const lens = result.paths.map(p => p.length);
+  const maxLen = Math.max(...lens);
+  const avg = lens.reduce((a, b) => a + b, 0) / lens.length;
+  const variance = lens.reduce((a, b) => a + (b - avg) * (b - avg), 0) / lens.length;
+  return maxLen * 10000 + variance;
+}
+
+function solveBalanced(grid, options = {}) {
+  const first = solveNumberlink(grid, { ...options, startMask: 0 });
+  if (!first.ok) return first;
+  const K = first.colorKeys.length;
+  if (K > 6) return first;
+
+  const masks = [];
+  for (let m = 0; m < 1 << K; m++) masks.push(m);
+  const totalBudget = options.maxMs ?? 2500;
+  const perRun = Math.max(150, Math.floor(totalBudget / masks.length));
+
+  let best = first, bestScore = pathScore(first);
+  let totalMs = first.ms, totalNodes = first.nodes;
+  for (let i = 1; i < masks.length; i++) {
+    const r = solveNumberlink(grid, { ...options, maxMs: perRun, startMask: masks[i] });
+    if (!r.ok) continue;
+    totalMs += r.ms; totalNodes += r.nodes;
+    const score = pathScore(r);
+    if (score < bestScore) { best = r; bestScore = score; }
+  }
+  return { ...best, nodes: totalNodes, ms: totalMs, orientations: masks.length };
+}
+
+/* =========================================================
+   3. 绘制
+   ========================================================= */
+
+function colorName(hue) {
+  if (hue >= 330 || hue < 18) return '红';
+  if (hue < 50) return '黄';
+  if (hue < 75) return '橙';
+  if (hue < 165) return '绿';
+  if (hue < 255) return '蓝';
+  return '紫';
+}
+
+function turnsOf(pathCells) {
+  if (pathCells.length <= 2) return pathCells;
+  const out = [pathCells[0]];
+  for (let i = 1; i < pathCells.length - 1; i++) {
+    const [r0, c0] = pathCells[i - 1];
+    const [r1, c1] = pathCells[i];
+    const [r2, c2] = pathCells[i + 1];
+    if (`${r1 - r0},${c1 - c0}` !== `${r2 - r1},${c2 - c1}`) out.push(pathCells[i]);
+  }
+  out.push(pathCells[pathCells.length - 1]);
+  return out;
+}
+
+function drawScreenshot(canvas, sourceCanvas, detection, solution) {
+  const ctx = canvas.getContext('2d');
+  canvas.width = sourceCanvas.width;
+  canvas.height = sourceCanvas.height;
+  ctx.drawImage(sourceCanvas, 0, 0);
+  drawPaths(ctx, detection, solution, false);
+}
+
+function drawPaths(ctx, detection, solution, manual) {
+  const spacing = manual
+    ? detection.cell
+    : Math.min(
+        detection.colCenters.length > 1
+          ? (detection.colCenters[detection.colCenters.length - 1] - detection.colCenters[0]) / (detection.colCenters.length - 1)
+          : 18,
+        detection.rowCenters.length > 1
+          ? (detection.rowCenters[detection.rowCenters.length - 1] - detection.rowCenters[0]) / (detection.rowCenters.length - 1)
+          : 18
+      );
+  const outline = manual ? 11 : Math.max(6, spacing * 0.26);
+  const width = manual ? 6.5 : Math.max(3.5, spacing * 0.15);
+  const colorById = new Map(detection.colors.map(c => [c.id, c]));
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#09141c';
+  ctx.lineWidth = outline;
+  for (let k = 0; k < solution.paths.length; k++) strokePath(ctx, detection, solution.paths[k], manual);
+
+  for (let k = 0; k < solution.paths.length; k++) {
+    const color = colorById.get(solution.colorKeys[k]);
+    ctx.strokeStyle = color.css;
+    ctx.lineWidth = width;
+    strokePath(ctx, detection, solution.paths[k], manual);
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,.85)';
+  ctx.lineWidth = 1.4;
+  for (let k = 0; k < solution.paths.length; k++) {
+    const p = solution.paths[k];
+    for (const cell of [p[0], p[p.length - 1]]) {
+      const { x, y } = pointOf(detection, cell, manual);
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(2, spacing * 0.085), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+}
+
+function strokePath(ctx, detection, path, manual) {
+  ctx.beginPath();
+  for (let i = 0; i < path.length; i++) {
+    const { x, y } = pointOf(detection, path[i], manual);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+function pointOf(detection, [r, c], manual) {
+  if (manual) {
+    return {
+      x: detection.pad + c * detection.cell + detection.cell / 2,
+      y: detection.pad + r * detection.cell + detection.cell / 2,
+    };
+  }
+  return { x: detection.colCenters[c], y: detection.rowCenters[r] };
+}
+
+function drawManualBoard(canvas, detection, solution) {
+  const cell = 66;
+  const pad = 34;
+  const W = detection.cols * cell + pad * 2;
+  const H = detection.rows * cell + pad * 2;
+  detection.cell = cell;
+  detection.pad = pad;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#0b141c';
+  ctx.fillRect(0, 0, W, H);
+
+  const gx = pad, gy = pad, gw = detection.cols * cell, gh = detection.rows * cell;
+  ctx.fillStyle = '#1a2a37';
+  ctx.strokeStyle = '#354b5e';
+  ctx.lineWidth = 1.5;
+  const r = 12;
+  ctx.beginPath();
+  ctx.moveTo(gx + r, gy);
+  ctx.arcTo(gx + gw, gy, gx + gw, gy + gh, r);
+  ctx.arcTo(gx + gw, gy + gh, gx, gy + gh, r);
+  ctx.arcTo(gx, gy + gh, gx, gy, r);
+  ctx.arcTo(gx, gy, gx + gw, gy, r);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  for (let i = 0; i <= detection.cols; i++) {
+    const x = gx + i * cell;
+    ctx.beginPath(); ctx.moveTo(x, gy); ctx.lineTo(x, gy + gh);
+    ctx.strokeStyle = 'rgba(85,110,130,.22)'; ctx.lineWidth = 1; ctx.stroke();
+  }
+  for (let i = 0; i <= detection.rows; i++) {
+    const y = gy + i * cell;
+    ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx + gw, y);
+    ctx.strokeStyle = 'rgba(85,110,130,.22)'; ctx.lineWidth = 1; ctx.stroke();
+  }
+
+  for (let rr = 0; rr < detection.rows; rr++) {
+    for (let cc = 0; cc < detection.cols; cc++) {
+      const x = gx + cc * cell + cell / 2;
+      const y = gy + rr * cell + cell / 2;
+      const colorId = detection.grid[rr][cc];
+      if (colorId >= 0) {
+        const color = detection.colors.find(c => c.id === colorId);
+        ctx.beginPath();
+        ctx.arc(x, y, cell * 0.105, 0, Math.PI * 2);
+        ctx.fillStyle = color.css;
+        ctx.shadowColor = color.css;
+        ctx.shadowBlur = 12;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      } else {
+        ctx.beginPath();
+        ctx.arc(x, y, cell * 0.065, 0, Math.PI * 2);
+        ctx.fillStyle = '#536475';
+        ctx.fill();
+      }
+    }
+  }
+
+  drawPaths(ctx, detection, solution, true);
+}
+
+/* =========================================================
+   4. 页面逻辑
+   ========================================================= */
+const $ = id => document.getElementById(id);
+const dropZone = $('dropZone');
+const fileInput = $('fileInput');
+const statusEl = $('status');
+const dropCard = $('dropCard');
+const resultCard = $('resultCard');
+const metaEl = $('meta');
+const canvas = $('canvas');
+const pathsEl = $('paths');
+const manualStatus = $('manualStatus');
+const manualGrid = $('manualGrid');
+const manualSize = $('manualSize');
+const manualSolve = $('manualSolve');
+
+let currentSourceCanvas = null;
+let currentDetection = null;
+let currentSolution = null;
+let currentMode = 'image';
+let busy = false;
+
+function setStatus(text, type = '') {
+  statusEl.className = 'status ' + type;
+  statusEl.innerHTML = text;
+}
+
+function setManualStatus(text, type = '') {
+  manualStatus.className = type;
+  manualStatus.textContent = text;
+}
+
+/* ---- 手动摆棋盘 ---- */
+const manualClicks = [];
+const MANUAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const MANUAL_COLORS = [
+  { hue: 205, css: '#63c8ff' }, // A 蓝
+  { hue: 140, css: '#5fe39a' }, // B 绿
+  { hue: 45,  css: '#ffd35a' }, // C 黄
+  { hue: 0,   css: '#ff6b6b' }, // D 红
+  { hue: 275, css: '#b58cff' }, // E 紫
+  { hue: 25,  css: '#ff9f5a' }, // F 橙
+  { hue: 170, css: '#5fe3d2' }, // G 青
+  { hue: 320, css: '#ff7ad9' }, // H 粉
+];
+
+function manualColor(pairIndex) {
+  if (pairIndex < MANUAL_COLORS.length) {
+    return { ...MANUAL_COLORS[pairIndex], key: MANUAL_LETTERS[pairIndex] };
+  }
+  const hue = (pairIndex * 137.5) % 360;
+  return { hue, css: hsvToCss(hue, 0.8, 0.66), key: MANUAL_LETTERS[pairIndex] };
+}
+
+function updateManualStatus() {
+  const total = manualClicks.length;
+  const pairs = Math.floor(total / 2);
+  manualSolve.disabled = !(total >= 4 && total % 2 === 0);
+  if (total === 0) {
+    setManualStatus('已放 0 个点：点格子开始');
+  } else if (total % 2 === 1) {
+    setManualStatus(`已放 ${total} 个点：${MANUAL_LETTERS[pairs]} 还差 1 个`);
+  } else if (pairs < 2) {
+    setManualStatus(`已放 ${total} 个点：再放一对才能求解`);
+  } else {
+    setManualStatus(`已放 ${total} 个点：${pairs} 对，可以求解`);
+  }
+}
+
+function renderManualGrid() {
+  const cells = manualGrid.children;
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    cell.className = 'manual-cell';
+    cell.textContent = '';
+    cell.style.background = '';
+    cell.style.borderColor = '';
+    cell.style.color = '';
+    cell.title = '';
+  }
+  manualClicks.forEach((cellIndex, order) => {
+    const pair = Math.floor(order / 2);
+    const color = manualColor(pair);
+    const cell = cells[cellIndex];
+    if (!cell) return;
+    cell.textContent = MANUAL_LETTERS[pair] || '?';
+    cell.classList.add('filled');
+    cell.style.background = color.css;
+    cell.style.borderColor = 'rgba(255,255,255,.6)';
+    cell.style.color = '#07131b';
+    cell.title = '点击取消这个点';
+  });
+  updateManualStatus();
+}
+
+function buildManualGrid() {
+  const n = Number(manualSize.value) || 7;
+  manualGrid.style.setProperty('--n', n);
+  manualGrid.innerHTML = '';
+  for (let i = 0; i < n * n; i++) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'manual-cell';
+    btn.dataset.index = String(i);
+    btn.addEventListener('click', () => {
+      const pos = manualClicks.indexOf(i);
+      if (pos >= 0) {
+        manualClicks.splice(pos, 1);
+      } else {
+        if (manualClicks.length >= MANUAL_LETTERS.length * 2) {
+          setManualStatus(`最多支持 ${MANUAL_LETTERS.length} 对端点`, 'error');
+          return;
+        }
+        manualClicks.push(i);
+      }
+      renderManualGrid();
+    });
+    manualGrid.appendChild(btn);
+  }
+  manualClicks.length = 0;
+  renderManualGrid();
+}
+
+buildManualGrid();
+
+manualSize.addEventListener('change', () => {
+  buildManualGrid();
+  setManualStatus('已切换棋盘大小');
+});
+
+$('manualClear').addEventListener('click', () => {
+  manualClicks.length = 0;
+  renderManualGrid();
+});
+
+
+function formatCell([r, c]) { return `(${r + 1},${c + 1})`; }
+
+function showResult(detection, solution, sourceCanvas, mode) {
+  currentDetection = detection;
+  currentSolution = solution;
+  currentMode = mode;
+  currentSourceCanvas = sourceCanvas;
+
+  resultCard.classList.remove('hidden');
+  dropCard.classList.add('hidden');
+  pathsEl.innerHTML = '';
+  const rotated = detection.rotated ? ' · 已自动旋转 ' + detection.rotated + '°' : '';
+
+  if (mode === 'image' && !detection.photo) {
+    drawScreenshot(canvas, sourceCanvas, detection, solution);
+    metaEl.innerHTML = `识别到 <b>${detection.rows} × ${detection.cols}</b> 棋盘 · ` +
+      `<b>${detection.colors.length}</b> 种颜色 · 搜索 <b>${solution.nodes}</b> 节点 / ` +
+      `<b>${solution.ms} ms</b>${rotated}`;
+  } else if (detection.photo) {
+    // The photo is only used to extract read matrix size, endpoint colours and
+    // their positions. Redraw a clean board instead of overlaying the tilted
+    // photo, so the answer is always square and easy to read.
+    drawManualBoard(canvas, detection, solution);
+    metaEl.innerHTML = `拍照模式 · 识别 <b>${detection.rows} × ${detection.cols}</b> 棋盘 · ` +
+      `<b>${detection.colors.length}</b> 种颜色 · 已重绘干净棋盘 · 搜索 <b>${solution.nodes}</b> 节点 / ` +
+      `<b>${solution.ms} ms</b>`;
+  } else {
+    drawManualBoard(canvas, detection, solution);
+    metaEl.innerHTML = `手动棋盘 <b>${detection.rows} × ${detection.cols}</b> · ` +
+      `搜索 <b>${solution.nodes}</b> 节点 / <b>${solution.ms} ms</b>`;
+  }
+
+  const colorById = new Map(detection.colors.map(c => [c.id, c]));
+  for (let k = 0; k < solution.paths.length; k++) {
+    const color = colorById.get(solution.colorKeys[k]);
+    const name = color.key ? `${colorName(color.hue)}（${color.key}）` : colorName(color.hue);
+    const turns = turnsOf(solution.paths[k]);
+    const row = document.createElement('div');
+    row.className = 'path-row';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = color.css;
+    dot.style.color = color.css;
+    const body = document.createElement('div');
+    body.className = 'path-body';
+    body.innerHTML = `<div class="path-title">${name} · ${solution.paths[k].length} 格</div>` +
+      `<div class="path-coords">${turns.map(formatCell).join(' → ')}</div>`;
+    row.appendChild(dot);
+    row.appendChild(body);
+    pathsEl.appendChild(row);
+  }
+
+  resultCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function reset() {
+  resultCard.classList.add('hidden');
+  dropCard.classList.remove('hidden');
+  dropZone.classList.remove('drag');
+  setStatus('');
+  statusEl.innerHTML = '';
+  fileInput.value = '';
+  currentSourceCanvas = null;
+  currentDetection = null;
+  currentSolution = null;
+  pathsEl.innerHTML = '';
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+/**
+ * Decode a user-selected image into a canvas of at most 1600px on the long side.
+ *
+ * - createImageBitmap(blob, { imageOrientation: 'from-image' }) lets the browser
+ *   apply EXIF orientation (iPhone photos and some screenshots store rotation in
+ *   EXIF instead of rotating the pixels). Old Safari versions and rare decoders
+ *   reject the options object or HEIC, so each step falls back to a plain decode.
+ * - The fallback path tries a Blob URL first and then a Data URL.
+ */
+async function decodeToCanvas(file) {
+  const canBitmap = typeof createImageBitmap === 'function';
+  let source = null;
+  let width = 0;
+  let height = 0;
+
+  if (canBitmap) {
+    try {
+      source = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      width = source.width;
+      height = source.height;
+    } catch (err) {
+      source = null;
+    }
+    if (!source) {
+      try {
+        source = await createImageBitmap(file);
+        // Safari before 17 honours EXIF automatically; Chromium needs the option.
+        // If the option was rejected we still accept the bitmap.
+        width = source.width;
+        height = source.height;
+      } catch (err) {
+        source = null;
+      }
+    }
+  }
+
+  if (!source) {
+    const img = await loadImageElement(file);
+    width = img.naturalWidth || img.width;
+    height = img.naturalHeight || img.height;
+    source = img;
+  }
+
+  if (!width || !height) throw new Error('图片尺寸无效');
+
+  const scale = Math.min(1, 1600 / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
+  const target = document.createElement('canvas');
+  target.width = w;
+  target.height = h;
+  const ctx = target.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(source, 0, 0, w, h);
+  if (source instanceof ImageBitmap) source.close();
+  return target;
+}
+
+function loadImageElement(file) {
+  return new Promise((resolve, reject) => {
+    const finishes = [];
+    let settled = false;
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      for (const f of finishes) f();
+      fn(value);
+    };
+
+    const tryUrl = (url, isLast) => {
+      const img = new Image();
+      const cleanup = () => {
+        img.onload = null;
+        img.onerror = null;
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+      };
+      finishes.push(cleanup);
+      img.onload = () => done(resolve, img);
+      img.onerror = () => {
+        cleanup();
+        if (!isLast) tryDataUrl();
+        else done(reject, new Error('图片无法解码'));
+      };
+      img.src = url;
+    };
+
+    const tryDataUrl = () => {
+      try {
+        const reader = new FileReader();
+        reader.onload = () => tryUrl(String(reader.result), true);
+        reader.onerror = () => done(reject, new Error('读取文件失败'));
+        reader.readAsDataURL(file);
+      } catch (err) {
+        done(reject, err);
+      }
+    };
+
+    tryUrl(URL.createObjectURL(file), false);
+  });
+}
+
+function rotateCanvas(src, degrees) {
+  const swap = degrees === 90 || degrees === 270;
+  const out = document.createElement('canvas');
+  out.width = swap ? src.height : src.width;
+  out.height = swap ? src.width : src.height;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  ctx.translate(out.width / 2, out.height / 2);
+  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return out;
+}
+
+/**
+ * Run detection on a canvas. If the screenshot was saved sideways (EXIF ignored
+ * by the browser, or an edited/rotated copy), the board is not found at 90deg,
+ * so rotate by 90/180/270 and keep the orientation that detects best.
+ *
+ * Full desktop screenshots also contain lots of text/icons. The puzzle board is
+ * central, so try a few centered square crops (tight to broad) before the full
+ * frame; this removes side panels that would otherwise confuse the dot lattice.
+ */
+function detectWithRotation(src) {
+  const rotations = [0, 90, 270, 180];
+  for (const deg of rotations) {
+    const cand = deg === 0 ? src : rotateCanvas(src, deg);
+    const found = detectBestRegion(cand);
+    if (found) {
+      found.detection.rotated = deg;
+      return found;
+    }
+  }
+  return null;
+}
+
+function detectBestRegion(src) {
+  const attempts = [];
+  const base = Math.min(src.width, src.height);
+  const fractions = [0.38, 0.45, 0.6, 0.8, 1];
+  for (const f of fractions) {
+    const s = f >= 1 ? null : Math.round(base * f);
+    if (s !== null && s < 180) continue;
+    const w = s === null ? src.width : s;
+    const h = s === null ? src.height : s;
+    attempts.push({
+      x: Math.round((src.width - w) / 2),
+      y: Math.round((src.height - h) / 2),
+      w, h,
+    });
+  }
+
+  for (const a of attempts) {
+    const crop = document.createElement('canvas');
+    crop.width = a.w;
+    crop.height = a.h;
+    const ctx = crop.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(src, a.x, a.y, a.w, a.h, 0, 0, a.w, a.h);
+
+    let detection;
+    try {
+      detection = detectPuzzle(ctx.getImageData(0, 0, a.w, a.h), a.w, a.h);
+    } catch (err) {
+      continue;
+    }
+
+    // The game board is square. Reject long, thin "grids" made of UI text.
+    if (detection.rows < 4 || detection.cols < 4) continue;
+    if (Math.abs(detection.rows - detection.cols) > 1) continue;
+
+    const sx = detection.colCenters.length > 1
+      ? (detection.colCenters[detection.colCenters.length - 1] - detection.colCenters[0]) /
+        (detection.colCenters.length - 1)
+      : 0;
+    const sy = detection.rowCenters.length > 1
+      ? (detection.rowCenters[detection.rowCenters.length - 1] - detection.rowCenters[0]) /
+        (detection.rowCenters.length - 1)
+      : 0;
+    const spacing = Math.min(sx, sy);
+    if (spacing < Math.max(14, Math.min(a.w, a.h) * 0.025)) continue;
+
+    return { detection, canvas: crop };
+  }
+  return null;
+}
+
+async function loadFile(file) {
+  if (!file) return;
+  if (file.type && !file.type.startsWith('image/')) {
+    setStatus('请选择图片文件（PNG / JPG / HEIC）。', 'error');
+    return;
+  }
+  if (busy) return;
+  busy = true;
+
+  try {
+    setStatus('<span class="spinner"></span>正在读取图片…');
+    const src = await decodeToCanvas(file);
+
+    setStatus('<span class="spinner"></span>正在识别棋盘和颜色…');
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    let found = detectWithRotation(src);
+    if (!found) {
+      setStatus('<span class="spinner"></span>正在尝试拍照模式（自动找棋盘、校正透视）…');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      try {
+        found = detectPhotoPuzzle(src);
+      } catch (err) {
+        found = null;
+      }
+    }
+    if (!found) {
+      setStatus('识别失败：照片里的棋盘/颜色不够清晰。请尽量正对屏幕，或改用电脑截图；也可以手动输入棋盘。', 'error');
+      $('manualCard').open = true;
+      return;
+    }
+
+    setStatus('<span class="spinner"></span>正在搜索连线…');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const solution = solveBalanced(found.detection.grid, { maxMs: 2500 });
+    if (!solution.ok) {
+      setStatus('求解失败：' + solution.error + '。可以用下方「手动输入棋盘」核对端点。', 'error');
+      $('manualCard').open = true;
+      return;
+    }
+    setStatus('完成。', 'ok');
+    showResult(found.detection, solution, found.canvas, 'image');
+  } catch (err) {
+    setStatus('读取图片失败：' + (err && err.message ? err.message : err) +
+      '。HEIC 等格式请先转成 JPG/PNG；也可以在下方「手动输入棋盘」。', 'error');
+    $('manualCard').open = true;
+  } finally {
+    busy = false;
+  }
+}
+
+/* 事件绑定 */
+dropZone.addEventListener('click', () => fileInput.click());
+dropZone.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); }
+});
+fileInput.addEventListener('change', () => loadFile(fileInput.files[0]));
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault();
+  dropZone.classList.remove('drag');
+  loadFile(e.dataTransfer.files[0]);
+});
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => {
+  e.preventDefault();
+  if (e.dataTransfer.files && e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+});
+window.addEventListener('paste', e => {
+  const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+  if (item) loadFile(item.getAsFile());
+});
+
+$('downloadPng').addEventListener('click', () => {
+  if (!canvas.width) return;
+  try {
+    canvas.toBlob(blob => {
+      if (!blob) {
+        alert('当前浏览器不支持直接下载，请长按图片保存到相册。');
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = '解阵答案-v2.1.1.png';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }, 'image/png');
+  } catch (err) {
+    // iOS Safari 对部分环境限制了下载，提示改用长按保存。
+    alert('当前浏览器不支持直接下载，请长按图片保存到相册。');
+  }
+});
+$('resetBtn').addEventListener('click', reset);
+
+$('manualSolve').addEventListener('click', () => {
+  if (manualClicks.length < 4 || manualClicks.length % 2 !== 0) return;
+  const n = Number(manualSize.value) || 7;
+  const grid = Array.from({ length: n }, () => Array(n).fill(-1));
+  const pairCount = manualClicks.length / 2;
+  manualClicks.forEach((cellIndex, order) => {
+    const pair = Math.floor(order / 2);
+    const r = Math.floor(cellIndex / n);
+    const c = cellIndex % n;
+    grid[r][c] = pair;
+  });
+  const colors = [];
+  for (let i = 0; i < pairCount; i++) {
+    const color = manualColor(i);
+    colors.push({ id: i, hue: color.hue, css: color.css, key: color.key });
+  }
+  const detection = { rows: n, cols: n, grid, colors };
+
+  setManualStatus('正在求解…');
+  setTimeout(() => {
+    const solution = solveBalanced(detection.grid, { maxMs: 2500 });
+    if (!solution.ok) {
+      setManualStatus('求解失败：' + solution.error, 'error');
+      return;
+    }
+    setManualStatus(`完成：${solution.nodes} 节点 / ${solution.ms} ms`);
+    showResult(detection, solution, null, 'manual');
+  }, 20);
+});
+
+// 页面逻辑结束。
+</script>
+</body>
+</html>

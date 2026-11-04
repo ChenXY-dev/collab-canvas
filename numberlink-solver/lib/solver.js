@@ -64,6 +64,17 @@ function solveNumberlink(grid, options = {}) {
     ends[k] = b;
   }
 
+  // Some puzzles are much easier when a particular color is grown from the
+  // other endpoint. Callers can run a few orientations and keep the best one.
+  const startMask = options.startMask ?? 0;
+  for (let k = 0; k < K; k++) {
+    if (startMask & (1 << k)) {
+      const t = starts[k];
+      starts[k] = ends[k];
+      ends[k] = t;
+    }
+  }
+
   const owner = new Int16Array(N).fill(-1);
   for (let k = 0; k < K; k++) {
     owner[starts[k]] = k;
@@ -211,6 +222,37 @@ function solveNumberlink(grid, options = {}) {
   try {
     const ok = search();
     if (!ok) return { ok: false, error: '无解（或搜索耗尽）', nodes, ms: Date.now() - startedAt };
+
+    // Defensive check: the search should already guarantee this, but verifying
+    // the emitted paths catches accidental regressions immediately.
+    const covered = new Uint8Array(N);
+    for (let k = 0; k < K; k++) {
+      const p = solution[k];
+      const start = starts[k];
+      const end = ends[k];
+      if (p[0][0] * W + p[0][1] !== start || p[p.length - 1][0] * W + p[p.length - 1][1] !== end) {
+        return { ok: false, error: '内部校验失败：路径端点不匹配', nodes, ms: Date.now() - startedAt };
+      }
+      for (let i = 0; i < p.length; i++) {
+        const cell = p[i][0] * W + p[i][1];
+        if (covered[cell]) {
+          return { ok: false, error: '内部校验失败：格子重复', nodes, ms: Date.now() - startedAt };
+        }
+        covered[cell] = 1;
+        if (i > 0) {
+          const prev = p[i - 1][0] * W + p[i - 1][1];
+          if (!nbrs[prev].includes(cell)) {
+            return { ok: false, error: '内部校验失败：路径不连续', nodes, ms: Date.now() - startedAt };
+          }
+        }
+      }
+    }
+    for (let i = 0; i < N; i++) {
+      if (!covered[i]) {
+        return { ok: false, error: '内部校验失败：有格子未覆盖', nodes, ms: Date.now() - startedAt };
+      }
+    }
+
     return {
       ok: true,
       paths: solution,
@@ -224,4 +266,54 @@ function solveNumberlink(grid, options = {}) {
   }
 }
 
-module.exports = { solveNumberlink };
+function pathScore(result) {
+  const lens = result.paths.map((p) => p.length);
+  const maxLen = Math.max(...lens);
+  const avg = lens.reduce((a, b) => a + b, 0) / lens.length;
+  const variance = lens.reduce((a, b) => a + (b - avg) * (b - avg), 0) / lens.length;
+  return maxLen * 10000 + variance;
+}
+
+/**
+ * Try several endpoint orientations and keep the most balanced solution.
+ * This is cheap on normal 7x7 boards (usually < 50 ms total) and avoids
+ * answers where one color snakes through 80% of the board while others are
+ * one-cell links.
+ */
+function solveBalanced(grid, options = {}) {
+  const first = solveNumberlink(grid, { ...options, startMask: 0 });
+  if (!first.ok) return first;
+  const K = first.colorKeys.length;
+  if (K > 6) return first;
+
+  const masks = [];
+  for (let m = 0; m < 1 << K; m++) masks.push(m);
+  const totalBudget = options.maxMs ?? 10000;
+  const perRun = Math.max(300, Math.floor(totalBudget / masks.length));
+
+  let best = first;
+  let bestScore = pathScore(first);
+  let totalMs = first.ms;
+  let totalNodes = first.nodes;
+
+  for (let i = 1; i < masks.length; i++) {
+    const r = solveNumberlink(grid, { ...options, maxMs: perRun, startMask: masks[i] });
+    if (!r.ok) continue;
+    totalMs += r.ms;
+    totalNodes += r.nodes;
+    const score = pathScore(r);
+    if (score < bestScore) {
+      best = r;
+      bestScore = score;
+    }
+  }
+
+  return {
+    ...best,
+    nodes: totalNodes,
+    ms: totalMs,
+    orientations: masks.length,
+  };
+}
+
+module.exports = { solveNumberlink, solveBalanced };
