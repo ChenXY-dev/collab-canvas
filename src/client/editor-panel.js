@@ -2099,9 +2099,10 @@ window.__ccvOpenUiCanvas = function () {
   try {
     document.addEventListener('click', function (e) {
       var t = e.target
-      for (var i = 0; i < 6 && t && t !== document.body; i++, t = t.parentNode) {
+      // 2026-11-06：只看目标自身与一级父节点（原来找 6 层 → 点哪儿都命中 ✗）
+      for (var i = 0; i < 2 && t && t !== document.body; i++, t = t.parentNode) {
         var s = String((t && t.textContent) || '')
-        if (s.indexOf('网页实时可视编辑') >= 0 && s.length < 120) {
+        if (s.indexOf('网页实时可视编辑') >= 0 && s.length < 60) {
           try { e.preventDefault(); e.stopPropagation() } catch (_) {}
           if (typeof window.__ccvOpenUiCanvas === 'function') window.__ccvOpenUiCanvas()
           return
