@@ -59,6 +59,10 @@ const FILES = [
   'lib/client.js',
   'lib/selref.js',
   'lib/viewer-md.js',
+  // UI 话布（2026-11-06）：与话布文档模块分开 ✓ 部署时自动建 lib/ui 目录 ✓
+  'lib/ui/ui-canvas.js',
+  'lib/ui/ui-view.js',
+  'lib/ui/ui-page.html',
   'lib/doc-model.js',
   // 纯逻辑共享层（2026-10-26 重构 P1）：可被 Node 直接测试 ✓ 浏览器由侧模块引导加载 ✓
   'lib/ccv-logic.js',
@@ -81,6 +85,7 @@ function same(pa, pb) {
 }
 
 function copy(rel) {
+  fs.mkdirSync(path.dirname(path.join(DP, rel)), { recursive: true })   // 子目录（lib/ui 等）先建好 ✓
   fs.copyFileSync(path.join(ROOT, rel), path.join(DP, rel))
 }
 

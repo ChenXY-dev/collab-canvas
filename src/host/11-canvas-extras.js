@@ -412,7 +412,7 @@ function initCanvasExtraEndpoints(ctx, webServer) {
   // ⚠️ doc-model.js 于 2026-10-15 加入（A4：按块转换要用它 ✓ 必须排在 viewer-md 之前 ✓）
   // ⚠️ UI 话布（2026-11-02）：独立模块，放在 lib/ui/ 子目录 ✓
   //   与上面那批（lib/ 根）分开 ✓ 路由也独立 ✓ 互不影响 ✓
-  ;['ui/ui-canvas.js'].forEach(function (sub) {
+  ;['ui/ui-canvas.js', 'ui/ui-view.js'].forEach(function (sub) {
     var routeName = sub.split('/').pop()
     ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/' + routeName, handler: async (req, res) => {
       try {
