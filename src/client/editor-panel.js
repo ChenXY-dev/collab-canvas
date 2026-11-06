@@ -2021,8 +2021,8 @@ window.__ccvOpenUiCanvas = function () {
     }
 
     Promise.all([
-      fetch('/api/canvas/ui-canvas.js', { cache: 'no-store' }).then(function (r) { return r.text() }),
-      fetch('/api/canvas/ui-view.js', { cache: 'no-store' }).then(function (r) { return r.text() })
+      fetch('/api/canvas/ui/ui-canvas.js', { cache: 'no-store' }).then(function (r) { return r.text() }),
+      fetch('/api/canvas/ui/ui-view.js', { cache: 'no-store' }).then(function (r) { return r.text() })
     ]).then(function (arr) {
       try { (0, eval)(arr[0]) } catch (e) { return fail('渲染器：' + e.message) }
       try { (0, eval)(arr[1]) } catch (e) { return fail('视图：' + e.message) }

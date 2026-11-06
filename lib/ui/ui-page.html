@@ -14,15 +14,15 @@
 <body>
 <div id="host"><div class="boot">正在载入话布…</div></div>
 
-<script src="/api/canvas/ui-canvas.js?v=1103"></script>
-<script src="/api/canvas/ui-view.js?v=1103"></script>
+<script src="/api/canvas/ui/ui-canvas.js?v=1103"></script>
+<script src="/api/canvas/ui/ui-view.js?v=1103"></script>
 <script>
 (function () {
   var host = document.getElementById('host')
   function fail(msg) {
     host.innerHTML = '<div class="boot">载入失败：' + msg + '</div>'
   }
-  if (!window.__ccvUi || !window.__ccvUiView) return fail('模块没加载到（检查 /api/canvas/ui-canvas.js 与 ui-view.js）')
+  if (!window.__ccvUi || !window.__ccvUiView) return fail('模块没加载到（检查 /api/canvas/ui/ui-canvas.js 与 ui-view.js）')
 
   var src = window.__ccvUiView.liveSource()
   var docs = []
