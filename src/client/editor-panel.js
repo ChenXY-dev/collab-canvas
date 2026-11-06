@@ -2091,3 +2091,23 @@ window.__ccvOpenUiCanvas = function () {
     } catch (_) {}
   }, 500)
 })();
+
+// ⚠️ 2026-11-06：上一版把 onclick 挂在 React 渲染出来的那张卡上 ✗
+//   React 一重渲染就把节点换掉 → 监听器消失 → 点了没反应（主人：「点不了」）
+//   改成 document 捕获阶段监听：看文本命中就开 ✓ 重渲染也不影响 ✓
+;(function ccvUiEntryBinder2() {
+  try {
+    document.addEventListener('click', function (e) {
+      var t = e.target
+      for (var i = 0; i < 6 && t && t !== document.body; i++, t = t.parentNode) {
+        var s = String((t && t.textContent) || '')
+        if (s.indexOf('网页实时可视编辑') >= 0 && s.length < 120) {
+          try { e.preventDefault(); e.stopPropagation() } catch (_) {}
+          if (typeof window.__ccvOpenUiCanvas === 'function') window.__ccvOpenUiCanvas()
+          return
+        }
+      }
+    }, true)
+    console.log('[ui话布] 入口监听已就绪（捕获阶段）')
+  } catch (_) {}
+})();
