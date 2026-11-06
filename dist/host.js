@@ -2046,6 +2046,24 @@ function initCanvasExtraEndpoints(ctx, webServer) {
   // ⚠️ 这个名单是服务端常量，新增一项需要重启 dsh web 才认得出该端点。
   // ⚠️ docdrop.js / doclink.js 于 2026-10-11 随画布面板一起删除（面板专属 ✗）。
   // ⚠️ doc-model.js 于 2026-10-15 加入（A4：按块转换要用它 ✓ 必须排在 viewer-md 之前 ✓）
+  // UI 话布 · 文档清单（2026-11-06）：直接扫 canvas-docs 目录里的 .md
+  //   不用 /api/canvas/list：那是登记表，只有被打开过的文件才在里面（本次实测条数 0）
+  //   这里要的是磁盘上所有含 ui 块的 md，直接读目录最可靠
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/docs', handler: async (req, res) => {
+    try {
+      const dir = docsDir()
+      const names = nodefs.readdirSync(dir).filter((n) => /\.md$/i.test(n))
+      const out = []
+      for (const name of names) {
+        try {
+          const md = nodefs.readFileSync(path.join(dir, name), 'utf8')
+          if (md.indexOf('```ui') < 0) continue
+          out.push({ name, title: name.replace(/\.md$/i, ''), md })
+        } catch (_) {}
+      }
+      httpJson(res, { ok: true, docs: out })
+    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+  }}))
   // UI 话布整页（2026-11-06）：/api/canvas/ui → lib/ui/ui-page.html
   //   ⚠️ 上一版把这段连同模块循环一起删掉了 ✗ 导致页面 401 ✓ 现在单独加回来 ✓
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui', handler: async (req, res) => {
