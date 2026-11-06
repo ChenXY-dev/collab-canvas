@@ -2046,6 +2046,17 @@ function initCanvasExtraEndpoints(ctx, webServer) {
   // ⚠️ 这个名单是服务端常量，新增一项需要重启 dsh web 才认得出该端点。
   // ⚠️ docdrop.js / doclink.js 于 2026-10-11 随画布面板一起删除（面板专属 ✗）。
   // ⚠️ doc-model.js 于 2026-10-15 加入（A4：按块转换要用它 ✓ 必须排在 viewer-md 之前 ✓）
+  // UI 话布整页（2026-11-06）：/api/canvas/ui → lib/ui/ui-page.html
+  //   ⚠️ 上一版把这段连同模块循环一起删掉了 ✗ 导致页面 401 ✓ 现在单独加回来 ✓
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui', handler: async (req, res) => {
+    try {
+      const pagePath = new URL('../lib/ui/ui-page.html', import.meta.url)
+      const html = nodefs.readFileSync(pagePath, 'utf8')
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
+      res.end(html)
+    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+  }}))
+
   // ⚠️ UI 话布（2026-11-06）：两个模块走**同一套清单** ✓ 放在 lib/ui/ 子目录 ✓
   //   路由 = /api/canvas/<子路径> ✓ 即 /api/canvas/ui/ui-canvas.js 与 /api/canvas/ui/ui-view.js
   ;['ccv-logic.js', 'doc-model.js', 'selref.js', 'viewer-md.js', 'ui/ui-canvas.js', 'ui/ui-view.js'].forEach(function (modFile) {
