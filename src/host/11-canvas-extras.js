@@ -428,6 +428,24 @@ function initCanvasExtraEndpoints(ctx, webServer) {
       httpJson(res, { ok: true, docs: out })
     } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
   }}))
+  // UI 话布 · 按文件名保存（2026-11-07）
+  //   不用 /api/canvas/write：它要 id + knownVer；实测传 path 会被忽略，
+  //   结果写进了当前活动画布（写错文件），所以这里按文件名直接写 docsDir
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/save', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const name = String((body && body.name) || '')
+      const md = (body && typeof body.md === 'string') ? body.md : null
+      if (!name || !/\.md$/i.test(name) || /[\\/]/.test(name)) {
+        httpError(res, 400, { ok: false, error: '文件名不合法（须为 xxx.md 且不含路径）' }); return
+      }
+      if (md === null) { httpError(res, 400, { ok: false, error: '缺 md 字段' }); return }
+      const full = path.join(docsDir(), name)
+      nodefs.writeFileSync(full, md, 'utf8')
+      httpJson(res, { ok: true, name: name, bytes: md.length })
+    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+  }}))
   // UI 话布整页（2026-11-06）：/api/canvas/ui → lib/ui/ui-page.html
   //   ⚠️ 上一版把这段连同模块循环一起删掉了 ✗ 导致页面 401 ✓ 现在单独加回来 ✓
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui', handler: async (req, res) => {

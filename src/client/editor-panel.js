@@ -1156,9 +1156,9 @@ window.__ModuleLoader__.load({
             view = window.__ccvUiView.mount(host, {
               docs: docs,
               onSave: function (path, md, done) {
-                fetch('/api/canvas/write', {
+                fetch('/api/canvas/ui/save', {
                   method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ path: path, content: md })
+                  body: JSON.stringify({ name: path, md: md })
                 }).then(function (r) { return r.json() }).then(function (res) {
                   ccvLog('[ui话布] 保存响应 ' + String(JSON.stringify(res)).slice(0, 200))
                   if (done) done(res && res.ok ? null : new Error((res && res.error) || '保存失败'))
