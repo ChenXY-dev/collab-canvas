@@ -9,9 +9,16 @@
   #host{height:100%}
   .boot{padding:24px;font:13px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
         color:var(--dsw-alias-label-secondary,#5b6169)}
+  /* 保存回执（2026-11-20 第 2 批）：成功/失败必须在页面上看得见，不能只 console.warn */
+  #ccv-save-status{display:none;position:fixed;left:50%;bottom:20px;transform:translateX(-50%);
+        z-index:10;max-width:90vw;padding:7px 14px;border-radius:8px;
+        border:1px solid transparent;background:#f5f5f5;color:#333;
+        font:12px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+        box-shadow:0 6px 20px rgba(0,0,0,.18);word-break:break-all}
 </style>
 </head>
 <body>
+<div id="ccv-save-status" role="status" aria-live="polite"></div>
 <div id="host"><div class="boot">正在载入话布…</div></div>
 
 <script src="/api/canvas/ui/ui-canvas.js?v=1103"></script>
@@ -26,13 +33,25 @@
 
   var src = window.__ccvUiView.liveSource()
   var docs = []
-  var vers = {}
+  // 保存回执（2026-11-20 第 2 批）：成功 / 失败都要在页面上看得见 ✓ 不能只 console.warn ✗
+  //   ⚠️ 这是独立页（纯 DOM），回执用 #ccv-save-status，不碰 host —— host 归 ui-view 管 ✓
+  var statusEl = document.getElementById('ccv-save-status')
+  var hideTimer = 0
+  function showStatus(ok, text) {
+    if (!statusEl) return
+    statusEl.textContent = (ok ? '✓ 已保存：' : '✗ 保存失败：') + text
+    statusEl.style.display = 'block'
+    statusEl.style.color = ok ? '#15803d' : '#b91c1c'
+    statusEl.style.background = ok ? '#f0fdf4' : '#fef2f2'
+    statusEl.style.borderColor = ok ? 'rgba(21,128,61,.45)' : 'rgba(220,38,38,.45)'
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0 }
+    if (ok) hideTimer = setTimeout(function () { if (statusEl) statusEl.style.display = 'none' }, 2400)
+  }
 
   src.list().then(function (list) {
     // 只留「正文里真有 ```ui 块」的文档 ✓（否则列表全是无关文档 ✗）
     var checks = list.map(function (d) {
       return src.read(d.id).then(function (r) {
-        vers[d.id] = r.ver
         return /\n?```\s*ui\s*\n/.test(r.md) ? { id: d.id, path: d.id, title: d.title, md: r.md } : null
       }).catch(function () { return null })
     })
@@ -47,10 +66,38 @@
     window.__ccvUiView.mount(host, {
       docs: docs,
       onSave: function (path, md, done) {
-        src.write(path, md, vers[path] || 0, function (err, res) {
-          if (!err && res && typeof res.version === 'number') vers[path] = res.version
-          if (err) console.warn('[UI话布] 保存失败：', err)
-          if (done) done(err)
+        // 2026-11-20 第 2 批：改为 POST /api/canvas/ui/save { name, md }
+        //   旧路 src.write → /api/canvas/write 把文件名当 id，必然 404 ✗
+        //   成功 / 失败都在页面上可见 ✓（409 冲突也照实说，绝不假装成功 ✗）
+        fetch('/api/canvas/ui/save', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: path, md: md })
+        }).then(function (r) {
+          return r.json().catch(function () { return null }).then(function (res) {
+            return { status: r.status, res: res || {} }
+          })
+        }).then(function (out) {
+          var res = out.res
+          if (out.status === 409 || res.code === 'conflict') {
+            var cur = res.current || {}
+            var msg = '文件已被外部修改，本次改动未保存'
+            if (cur.rev != null) msg += '（外部版本 rev ' + cur.rev + '）'
+            showStatus(false, path + ' · ' + msg)
+            if (done) done(new Error(msg))
+            return
+          }
+          if (res.ok !== true) {
+            var why = res.error || ('HTTP ' + out.status)
+            showStatus(false, path + ' · ' + why)
+            if (done) done(new Error(String(why)))
+            return
+          }
+          showStatus(true, path + (res.rev != null && res.rev !== '' ? (' · rev ' + res.rev) : ''))
+          if (done) done(null)
+        }).catch(function (e) {
+          var why = (e && e.message) || '网络错误'
+          showStatus(false, path + ' · ' + why)
+          if (done) done(e)
         })
       }
     })

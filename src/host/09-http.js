@@ -310,13 +310,20 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       httpJson(res, { ok: true, areaId: c.id, offset: offset, dupCount: dup })
     } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
   }}))
-  // POST /api/canvas/write
+  // POST /api/canvas/write —— body { id, content, knownVer? }
+  //   ⚠️★ 2026-11-20：**禁止回落到 activeId**（历史事故第一因）★
+  //     旧写法 `const id = body.id || activeId`：客户端传了 path（或字段拼错）时
+  //     请求会静默写到「当前活动画布」✗✗ —— 2026-11-07 实测写错文件，
+  //     所以才另起了按文件名写的 /api/canvas/ui/save。
+  //     现在：缺 id / id 查不到画布 → 400，**不猜**。
+  //     兼容性：客户端（lib/viewer-md.js、lib/ui/ui-view.js）都必带 id，
+  //     且 viewer-md 在无 id 时自己就 return 了，没有调用方依赖回落行为。
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/write', handler: async (req, res) => {
     try {
       const body = await httpReadJson(req)
-      const id = body.id || activeId
+      const id = String((body && body.id) || '').trim()
       const c = id ? canvases.get(id) : null
-      if (!c) { httpError(res, 404, { ok: false, error: '画布不存在' }); return }
+      if (!c) { httpError(res, 400, { ok: false, error: '缺少或无效的画布 id' }); return }
       const result = applyWrite(c, body.content, 'replace', body.knownVer, 'human')
       // ⚠️ 冲突必须显式回传。applyWrite 检出并发冲突时返回
       //    { conflict, currentVersion, currentContent }，此时 result.version 是 undefined；

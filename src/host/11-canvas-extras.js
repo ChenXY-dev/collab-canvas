@@ -19,7 +19,9 @@ function initCanvasExtraEndpoints(ctx, webServer) {
 
   // ─── 文件登记表：让拖拽按“真实路径”引用外部文档 ───
   const REG_CONFIG_FILE = () => path.join(docsDirBase(), 'file-registry.json')
-  const REG_SKIP_DIRS = new Set(['node_modules', '.git', '$RECYCLE.BIN', 'System Volume Information'])
+  // .ui-save-backup：/api/canvas/ui/save 的覆盖前备份目录（见下方 uiSaveBackup）
+  //   不跳过的话，@ 文件选择器会把 *.bak 也索引进来（搜文档时混进一堆备份 ✗）
+  const REG_SKIP_DIRS = new Set(['node_modules', '.git', '$RECYCLE.BIN', 'System Volume Information', '.ui-save-backup'])
   const REG_MAX_FILES = 150000
   const regFolders = []
   const regIndex = new Map()      // folder -> Map(basename -> [fullPath])
@@ -422,15 +424,89 @@ function initCanvasExtraEndpoints(ctx, webServer) {
         try {
           const md = nodefs.readFileSync(path.join(dir, name), 'utf8')
           if (md.indexOf('```ui') < 0) continue
-          out.push({ name, title: name.replace(/\.md$/i, ''), md })
+          // rev：给客户端当首次保存的 baseRev 用（2026-11-20 加，纯新增字段 ✓ 老客户端不看它 ✓）
+          out.push({ name, title: name.replace(/\.md$/i, ''), md, rev: uiSaveRev(md) })
         } catch (_) {}
       }
       httpJson(res, { ok: true, docs: out })
     } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
   }}))
-  // UI 话布 · 按文件名保存（2026-11-07）
-  //   不用 /api/canvas/write：它要 id + knownVer；实测传 path 会被忽略，
-  //   结果写进了当前活动画布（写错文件），所以这里按文件名直接写 docsDir
+  // ── UI 话布 · 保存版本指纹 rev（控制端与服务端必须同算法）──────────────
+  //   rev = "<字符数>-<djb2 哈希 8 位十六进制>"，例："12043-3fa9c1b2"
+  //   · 字符数取 JS 字符串 .length（UTF-16 码元数）—— Node 与浏览器**同口径**；
+  //     ⚠️ 不要用 Buffer.byteLength/utf8 字节数：两端对非 BMP 字符的算法不同 ✗
+  //   · 哈希逐码元混入（h = h*33 + charCodeAt(i)，按 int32 截断），不碰编码 →
+  //     同一份文本在两端算出的 rev 必然相同
+  //   · 客户端首屏没 rev 时：直接用 /api/canvas/ui/docs 返回的 rev（推荐），
+  //     或按上面两行自己算；之后一律把服务端返回的 rev 原样回传 ✓
+  function uiSaveRev(md) {
+    const s = String(md == null ? '' : md)
+    let h = 5381
+    for (let i = 0; i < s.length; i++) h = (((h << 5) + h + s.charCodeAt(i)) | 0)
+    return s.length + '-' + ('0000000' + (h >>> 0).toString(16)).slice(-8)
+  }
+  // 原子写：同目录 tmp → fsync → rename（rename 替换是原子的，读者看不到半截文件）
+  //   失败一定清掉 tmp —— 否则 canvas-docs 里会攒 .tmp-* 垃圾（还会被登记表索引到）
+  function uiSaveWriteAtomic(full, text) {
+    const tmp = path.join(path.dirname(full),
+      path.basename(full) + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8))
+    let fd = null
+    try {
+      fd = nodefs.openSync(tmp, 'w')
+      nodefs.writeFileSync(fd, text, 'utf8')
+      // 先 fsync 再改名：否则掉电后可能留下"名字已换、内容没落盘"的文件
+      try { nodefs.fsyncSync(fd) } catch (e) { console.error('[collab-canvas] ui-save fsync 失败（继续）:', e && e.message) }
+      nodefs.closeSync(fd)
+      fd = null
+      nodefs.renameSync(tmp, full)
+    } catch (e) {
+      if (fd !== null) { try { nodefs.closeSync(fd) } catch (_) {} }
+      try { if (nodefs.existsSync(tmp)) nodefs.unlinkSync(tmp) } catch (_) {}
+      throw e
+    }
+  }
+  // 覆盖前备份：<画布目录>/.ui-save-backup/<name>.<YYYYMMDDTHHmmssSSS>.bak，只留最近 5 份
+  //   失败**不影响保存**（少一层后悔药 ≠ 不能存），只留一行日志
+  const UI_BACKUP_DIR = '.ui-save-backup'
+  const UI_BACKUP_KEEP = 5
+  function uiSaveBackup(full, oldText) {
+    try {
+      const dir = path.join(path.dirname(full), UI_BACKUP_DIR)
+      nodefs.mkdirSync(dir, { recursive: true })
+      const base = path.basename(full)
+      const pad = function (n, w) { return String(n).padStart(w || 2, '0') }
+      const d = new Date()
+      const stamp = '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate())
+        + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + pad(d.getMilliseconds(), 3)
+      let file = path.join(dir, base + '.' + stamp + '.bak')
+      // 同一毫秒内连存两次：加序号，别让后一份把前一份盖掉（会少一层后悔药）
+      for (let n = 1; nodefs.existsSync(file) && n < 100; n++) file = path.join(dir, base + '.' + stamp + '-' + n + '.bak')
+      nodefs.writeFileSync(file, oldText, 'utf8')
+      // 清理：文件名里时间戳定宽 → 字典序就是时间序，从最旧开始删
+      //   匹配串要连 base 一起转义再匹配 ✗ 否则「a.md」的清理会把「a.md.md.*.bak」也算进来
+      const re = new RegExp('^' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.\\d{8}T\\d{9}(-\\d+)?\\.bak$')
+      let baks = []
+      try { baks = nodefs.readdirSync(dir).filter(function (f) { return re.test(f) }).sort() } catch (_) {}
+      for (let i = 0; i < baks.length - UI_BACKUP_KEEP; i++) {
+        try { nodefs.unlinkSync(path.join(dir, baks[i])) } catch (_) {}
+      }
+    } catch (e) {
+      console.error('[collab-canvas] ui-save 备份失败（不影响保存）:', e && e.message)
+    }
+  }
+  // UI 话布 · 按文件名保存（2026-11-07，2026-11-20 加数据安全三件套）
+  //   不用 /api/canvas/write：它要 id + knownVer；2026-11-20 起缺 id 直接 400
+  //   （以前会回落到当前活动画布 → 传 path 时写错文件，见 09-http.js 那条注释）
+  //
+  //   为什么必须加冲突检测：本端点收的是**整篇快照**。两个人（或人 + AI）同时
+  //   开着同一篇时，后保存的那份会把先保存的整段吞掉，而双方界面都显示"保存成功"
+  //   ✗✗ —— 静默丢数据，最难查。所以：
+  //     body { name, md, baseRev? }   baseRev = 客户端上次拿到的 rev
+  //     · baseRev 缺省/空串 → 旧客户端，照旧允许写（向后兼容 ✓）
+  //     · baseRev 给了但与磁盘现内容不符 → 409 + 当前内容一并回传，谁也别默默覆盖
+  //     · 成功 → { ok:true, name, bytes, rev }（rev 供下次 baseRev 用）
+  //   覆盖顺序：算指纹 → 校验冲突 → 备份旧内容 → tmp+fsync+rename 原子替换。
+  //   全程同步 fs 调用（中间没有 await）→ 并发两次保存不会交错。
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/save', handler: async (req, res) => {
     try {
       if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
@@ -442,8 +518,31 @@ function initCanvasExtraEndpoints(ctx, webServer) {
       }
       if (md === null) { httpError(res, 400, { ok: false, error: '缺 md 字段' }); return }
       const full = path.join(docsDir(), name)
-      nodefs.writeFileSync(full, md, 'utf8')
-      httpJson(res, { ok: true, name: name, bytes: md.length })
+      // ① 读磁盘现内容（冲突比对 + 备份都要它）。读失败就**放弃保存**：
+      //    读不到 = 既没法判冲突也没法备份 → 盲写就是覆盖别人的东西
+      let oldText = null
+      try {
+        if (nodefs.existsSync(full) && nodefs.statSync(full).isFile()) oldText = nodefs.readFileSync(full, 'utf8')
+      } catch (e) {
+        httpError(res, 500, { ok: false, error: '读不到当前文件，已放弃保存（避免盲覆盖）：' + (e && e.message) })
+        return
+      }
+      const currentRev = (oldText === null) ? null : uiSaveRev(oldText)
+      // ② 冲突检测（只对"给了 baseRev"的调用生效）
+      const baseRev = (body && body.baseRev != null) ? String(body.baseRev) : ''
+      if (baseRev && (currentRev === null || baseRev !== currentRev)) {
+        // 把当前内容一并回传：客户端可以提示「已被改过」并直接重载，不用再发一次请求
+        httpError(res, 409, {
+          ok: false, code: 'conflict', error: '文件已被修改',
+          current: { rev: currentRev, md: oldText },
+        })
+        return
+      }
+      // ③ 覆盖前备份（失败不影响主流程）
+      if (oldText !== null) uiSaveBackup(full, oldText)
+      // ④ 原子替换
+      uiSaveWriteAtomic(full, md)
+      httpJson(res, { ok: true, name: name, bytes: md.length, rev: uiSaveRev(md) })
     } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
   }}))
   // UI 话布整页（2026-11-06）：/api/canvas/ui → lib/ui/ui-page.html
