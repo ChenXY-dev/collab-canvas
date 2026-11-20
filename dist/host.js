@@ -1474,7 +1474,12 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       try {
         if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
         const body = await httpReadJson(req)
-        const id = body.id || activeId
+        // ⚠️★ 2026-11-20：禁止回落到 activeId（与 /write 同一条纪律）★
+        //   旧写法 `body.id || activeId`：漏传 id 时撤销会落到"当前活动画布" ✗
+        //   → 用户看到的是"另一篇文档自己回退了"，且完全没有提示。
+        //   现在：缺 id / id 查不到 → 400，不猜 ✓（面板的撤销按钮一定带 id，不受影响）
+        const id = String((body && body.id) || '').trim()
+        if (!id) { httpError(res, 400, { ok: false, error: '缺少或无效的画布 id' }); return }
         const c = id ? canvases.get(id) : null
         if (!c) { httpError(res, 404, { ok: false, error: '画布不存在' }); return }
         const r = fn(c)
