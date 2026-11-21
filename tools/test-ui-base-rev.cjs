@@ -17,7 +17,8 @@ ok(viewSrc.indexOf('cache[id] = String(x.md') >= 0, 'md 仍从列表缓存（行
 
 // ② 客户端要有 seedDocRev，并在拿到 docs 后调用
 ok(clientSrc.indexOf('function seedDocRev(') >= 0, '客户端有 seedDocRev()')
-ok(clientSrc.indexOf('seedDocRev(props && props.docs)') >= 0, '挂载时用 props.docs 种 docRev')
+ok(clientSrc.indexOf('seedDocRev(list)') >= 0, '拿到 list 之后立刻种 docRev')
+ok(clientSrc.indexOf('props && props.docs') < 0, '功能文件不得引用未定义的 props（曾导致整套视图报错）')
 ok(clientSrc.indexOf("docRev[d.path] = d.rev") >= 0, '种的是 d.rev（服务端指纹，不是自算）')
 
 // ③ 保存链路仍然带上 baseRev（不能被这次改动破坏）
