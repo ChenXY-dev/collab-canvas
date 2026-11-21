@@ -156,7 +156,10 @@ ok(src.indexOf('height:100%') >= 0, '竖条有整高（height:100%）')
 ok(src.indexOf('background:var(--dsw-alias-bg-layer-1,#f7f8fa)') >= 0, '竖条有底色（白底白字等于看不到）')
 ok(src.indexOf('cursor:pointer;user-select:none') >= 0, '竖条整条可点（手型 + 防选中）')
 ok(src.indexOf('bottom:26px') >= 0, '两个抽屉都留出底部待改栏（不压住待改一行）')
-ok(src.indexOf('position:absolute;right:14px') >= 0, '窄栏属性面板是右下浮动抽屉（绝对定位，不会被压成竖缝）')
+ok(src.indexOf('position:absolute;right:14px') < 0, '属性栏位置已还原（不再是右下浮动框）')
+ok(src.indexOf('@media (max-width:999px)') >= 0, '窄栏有专用入口样式（胶囊）')
+ok(src.indexOf('min-width:58px') >= 0, '胶囊入口有实际尺寸（看得见、点得到）')
+ok(src.indexOf('.uiv-compose{position:sticky;bottom:0') >= 0, '属性栏仍是原来的底部/右侧位置（未被挪走）')
 
 // ── ④ CSS 花括号配平（不配平 = 浏览器整条丢弃 = 没样式）──
 var cssBlock = (src.split('ensureCss')[1] || '').split('document.head.appendChild')[0]
