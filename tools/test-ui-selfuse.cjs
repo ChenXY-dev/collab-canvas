@@ -157,8 +157,6 @@ ok(src.indexOf('background:var(--dsw-alias-bg-layer-1,#f7f8fa)') >= 0, '竖条�
 ok(src.indexOf('cursor:pointer;user-select:none') >= 0, '竖条整条可点（手型 + 防选中）')
 ok(src.indexOf('bottom:26px') >= 0, '两个抽屉都留出底部待改栏（不压住待改一行）')
 ok(src.indexOf('position:absolute;right:14px') < 0, '属性栏位置已还原（不再是右下浮动框）')
-ok(src.indexOf('@media (max-width:999px)') >= 0, '窄栏有专用入口样式（胶囊）')
-ok(src.indexOf('min-width:58px') >= 0, '胶囊入口有实际尺寸（看得见、点得到）')
 ok(src.indexOf('.uiv-compose{position:sticky;bottom:0') >= 0, '属性栏仍是原来的底部/右侧位置（未被挪走）')
 
 // ── ④ CSS 花括号配平（不配平 = 浏览器整条丢弃 = 没样式）──
@@ -168,6 +166,39 @@ var nClose = cssBlock.split('}').length - 1
 eq(nOpen, nClose, 'ensureCss 里花括号配平')
 
 // ── ⑤ 生命周期 ──
+// ── 5) 入口是不是真的能用（点表头按钮 → 抽屉 data-on=1）──
+function findBtn(root, label) {
+  var stack = [root]
+  while (stack.length) {
+    var n = stack.pop(); if (!n) continue
+    if (n.tagName === 'BUTTON' && String(n.textContent).trim() === label) return n
+    for (var i = 0; i < (n.children || []).length; i++) stack.push(n.children[i])
+  }
+  return null
+}
+function findByClass(root, cls) {
+  var stack = [root]
+  while (stack.length) {
+    var n = stack.pop(); if (!n) continue
+    var c = String(n.className || (n.attrs && n.attrs.class) || '')
+    if (c.split(/\s+/).indexOf(cls) >= 0) return n
+    for (var i = 0; i < (n.children || []).length; i++) stack.push(n.children[i])
+  }
+  return null
+}
+var n3 = mountAt(860)
+var bL = findBtn(n3.root, '图层')
+var bP = findBtn(n3.root, '属性')
+ok(!!bL, '表头有「图层」按钮（入口）')
+ok(!!bP, '表头有「属性」按钮（入口）')
+if (bL && bL.listeners.click) bL.listeners.click.forEach(function (f) { f({ stopPropagation: function () {} }) })
+var lay3 = findByClass(n3.root, 'uiv-layers')
+eq(lay3 && lay3.getAttribute('data-on'), '1', '点「图层」→ 图层抽屉打开')
+if (bP && bP.listeners.click) bP.listeners.click.forEach(function (f) { f({ stopPropagation: function () {} }) })
+var cmp3 = findByClass(n3.root, 'uiv-compose')
+eq(cmp3 && cmp3.getAttribute('data-on'), '1', '点「属性」→ 属性栏打开')
+
+
 try { narrow.v.destroy(); wide.v.destroy(); ok(true, 'destroy 不抛错') } catch (e) { ok(false, 'destroy 抛错：' + e.message) }
 
 console.log('\n  ────────────────────────')
