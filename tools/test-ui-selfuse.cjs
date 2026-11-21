@@ -1,26 +1,22 @@
-// 「自己先试用」的机器化版本：用一个最小 DOM 桩真正 mount 一次 UI 话布，
-// 检查窄栏 / 宽栏 / 选中 / 收起 四种状态下**关键样式变量与结构**是否符合预期。
-// （没有 jsdom，所以这是"结构 + 内联样式 + CSS 文本"级验证；真正的像素级布局仍要人眼确认。）
+// 「自己先试用」的机器化版本 —— UI 话布视图冒烟
+//   为什么要有它：2026-11-21 我连续三次把"看得见的样式"改坏（列宽算成 0 → 竖条看不见；
+//   CSS 规则没闭合 → 整条被浏览器丢弃），而当时的测试全都绿 ✗
+//   这里用最小 DOM 桩**真的 mount 一次视图**，然后断言：
+//     ① 窄栏/宽栏的折叠状态与两个 CSS 变量  ② 竖条元素真的存在
+//     ③ 源码级样式关键项（整高/底色/可点/抽屉留底）  ④ CSS 花括号配平  ⑤ destroy 不抛错
 const fs = require('fs')
 const path = require('path')
 const WS = path.join(__dirname, '..')
 
 let pass = 0, fail = 0
 function ok(c, m) { if (c) pass++; else { fail++; console.log('  ✗ ' + m) } }
+function eq(a, b, m) { ok(a === b, m + '（实际 ' + JSON.stringify(a) + '）') }
 
-console.log('\n══ UI 话布 · 自用冒烟（窄栏/宽栏/选中/收起）══')
-
-// ── 极简 DOM ────────────────────────────────────────────────
+// ── 最小 DOM 桩 ────────────────────────────────────────────
 function El(tag) {
   this.tagName = String(tag).toUpperCase()
   this.children = []
   this.parentNode = null
-  this.style = {
-    cssText: '',
-    _v: {},
-    setProperty: function (k, v) { this._v[k] = v },
-    getPropertyValue: function (k) { return this._v[k] || '' }
-  }
   this.attrs = {}
   this.className = ''
   this._text = ''
@@ -29,14 +25,20 @@ function El(tag) {
   this.clientHeight = 700
   this.offsetWidth = 200
   this.offsetHeight = 40
+  this.style = {
+    cssText: '',
+    _v: {},
+    setProperty: function (k, v) { this._v[k] = v },
+    getPropertyValue: function (k) { return this._v[k] || '' }
+  }
 }
 El.prototype.setAttribute = function (k, v) { this.attrs[k] = String(v) }
 El.prototype.getAttribute = function (k) { return this.attrs[k] == null ? null : this.attrs[k] }
 El.prototype.removeAttribute = function (k) { delete this.attrs[k] }
 El.prototype.appendChild = function (c) { c.parentNode = this; this.children.push(c); return c }
-El.prototype.removeChild = function (c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1) }
+El.prototype.removeChild = function (c) { var i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1) }
 El.prototype.addEventListener = function (t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn) }
-El.prototype.removeEventListener = function (t, fn) { const a = this.listeners[t] || []; const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1) }
+El.prototype.removeEventListener = function (t, fn) { var a = this.listeners[t] || []; var i = a.indexOf(fn); if (i >= 0) a.splice(i, 1) }
 El.prototype.querySelector = function () { return null }
 El.prototype.querySelectorAll = function () { return [] }
 El.prototype.closest = function () { return null }
@@ -52,99 +54,117 @@ Object.defineProperty(El.prototype, 'innerHTML', {
 })
 Object.defineProperty(El.prototype, 'childNodes', { get: function () { return this.children } })
 
-const doc = { createElement: function (t) { return new El(t) }, head: new El('head'), body: new El('body') }
+var doc = {
+  createElement: function (t) { return new El(t) },
+  createTextNode: function (s) { var e = new El('#text'); e._text = String(s); return e },
+  head: new El('head'),
+  body: new El('body'),
+  documentElement: new El('html')
+}
 doc.getElementById = function (id) {
   var stack = [doc.head, doc.body]
   while (stack.length) {
     var n = stack.pop()
     if (!n) continue
     if (n.attrs && n.attrs.id === id) return n
-    var kids = n.children || []
-    for (var i = 0; i < kids.length; i++) stack.push(kids[i])
+    for (var i = 0; i < (n.children || []).length; i++) stack.push(n.children[i])
   }
   return null
 }
-doc.createTextNode = function (s) { var e = new El('#text'); e._text = String(s); return e }
-doc.documentElement = new El('html')
-const win = { document: doc, addEventListener: function () {}, removeEventListener: function () {}, clientWidth: 860, getComputedStyle: function () { return {} } }
+var win = {
+  document: doc,
+  addEventListener: function () {},
+  removeEventListener: function () {},
+  clientWidth: 860,
+  getComputedStyle: function () { return {} }
+}
 global.document = doc
 global.window = win
 
-// React 由 ui-view 通过 window.__ccvUiView 之外的 kit 拿；这里只需要 UI() 的纯函数
-const canvasSrc = fs.readFileSync(path.join(WS, 'lib', 'ui', 'ui-canvas.js'), 'utf8')
-const canvasMod = { exports: {} }
-new Function('module', 'exports', 'window', canvasSrc)(canvasMod, canvasMod.exports, win)
-const viewSrc = fs.readFileSync(path.join(WS, 'lib', 'ui', 'ui-view.js'), 'utf8')
-const viewMod = { exports: {} }
-new Function('module', 'exports', 'window', viewSrc)(viewMod, viewMod.exports, win)
-const VIEW = viewMod.exports
-const UI = canvasMod.exports
+// ── 加载真实源码 ────────────────────────────────────────────
+var canvasMod = { exports: {} }
+new Function('module', 'exports', 'window', fs.readFileSync(path.join(WS, 'lib', 'ui', 'ui-canvas.js'), 'utf8'))(canvasMod, canvasMod.exports, win)
+var viewMod = { exports: {} }
+new Function('module', 'exports', 'window', fs.readFileSync(path.join(WS, 'lib', 'ui', 'ui-view.js'), 'utf8'))(viewMod, viewMod.exports, win)
+var VIEW = viewMod.exports
 
-const md = [
+var md = [
   '# 示例',
   '',
   '```ui',
-  JSON.stringify({ screen: 'settings', platform: 'web', size: [400, 900], root: { type: 'col', id: 'root', children: [{ type: 'button', id: 'save', text: '保存' }] } }, null, 2),
+  JSON.stringify({
+    screen: 'settings', platform: 'web', size: [400, 900],
+    root: { type: 'col', id: 'root', children: [{ type: 'button', id: 'save', text: '保存' }] }
+  }, null, 2),
   '```',
   ''
 ].join('\n')
 
 function mountAt(width) {
-  const host = new El('div')
+  var host = new El('div')
   host.clientWidth = width
   host.clientHeight = 700
   win.clientWidth = width
-  const v = VIEW.mount(host, { docs: [{ id: 'a.md', path: 'a.md', title: 'A', md: md, rev: '1-x' }], onSave: function () {} })
+  var v = VIEW.mount(host, {
+    docs: [{ id: 'a.md', path: 'a.md', title: 'A', md: md, rev: '1-x' }],
+    onSave: function () {}
+  })
   return { host: host, v: v, root: host.children[0] }
 }
-
 function find(root, pred) {
-  if (!pred) return null
-  const stack = [root]
+  var stack = [root]
   while (stack.length) {
-    const n = stack.pop()
+    var n = stack.pop()
     if (!n) continue
     if (pred(n)) return n
-    for (let i = 0; i < (n.children || []).length; i++) stack.push(n.children[i])
+    for (var i = 0; i < (n.children || []).length; i++) stack.push(n.children[i])
   }
   return null
 }
-const byClass = (root, cls) => find(root, function (n) {
-  const c = String(n.className || n.attrs.class || '')
-  return c.split(/\s+/).indexOf(cls) >= 0
-})
+function byClass(root, cls) {
+  return find(root, function (n) {
+    var c = String(n.className || (n.attrs && n.attrs.class) || '')
+    return c.split(/\s+/).indexOf(cls) >= 0
+  })
+}
 
-// ── 1) 窄栏（860）：左栏收起成 18px 竖条，右栏有 18px 竖条入口 ──
-const narrow = mountAt(860)
-const nr = narrow.root
+console.log('\n══ UI 话布 · 自用冒烟（窄栏/宽栏/竖条/抽屉）══')
+
+// ── ① 窄栏 860：左栏收起成 14px 竖条；右栏也要有 14px 竖条入口 ──
+var narrow = mountAt(860)
+var nr = narrow.root
 ok(!!nr, '窄栏能 mount 出根节点')
-ok(nr.getAttribute('data-lfold') === '1', '窄栏：data-lfold=1（左栏收起）')
-ok(nr.style.getPropertyValue('--uiv-lw') === '14px', '窄栏：--uiv-lw = 14px（竖条真的占位，不是 0）')
-ok(nr.getAttribute('data-rstrip') === '1', '窄栏未选中：data-rstrip=1（显示属性竖条入口）')
-ok(nr.style.getPropertyValue('--uiv-rw') === '14px', '窄栏：--uiv-rw = 14px（否则竖条被压成 0 宽看不见 ✗）')
-const lStrip = byClass(nr, 'uiv-strip')
+eq(nr.getAttribute('data-lfold'), '1', '窄栏：data-lfold=1（左栏收起）')
+eq(nr.style.getPropertyValue('--uiv-lw'), '14px', '窄栏：--uiv-lw=14px（竖条真的占位，不是 0）')
+eq(nr.getAttribute('data-rstrip'), '1', '窄栏未选中：data-rstrip=1（显示属性竖条入口）')
+eq(nr.style.getPropertyValue('--uiv-rw'), '14px', '窄栏：--uiv-rw=14px（否则竖条被压成 0 宽 ✗）')
+
+var lStrip = byClass(nr, 'uiv-strip')
 ok(!!lStrip, '窄栏：渲染出竖条元素')
-ok(/图层|属性/.test(lStrip && lStrip.textContent), '竖条上有竖排文字（图层/属性）')
+ok(!!lStrip && /图层|属性/.test(lStrip.textContent), '竖条上有竖排文字（图层/属性）')
 
-// ── 2) 宽栏（1200）：左右都展开，栏宽回到 200/280 ──
-const wide = mountAt(1200)
-const wr = wide.root
-ok(wr.getAttribute('data-lfold') === '0', '宽栏：data-lfold=0（左栏展开）')
-ok(wr.style.getPropertyValue('--uiv-lw') === '200px', '宽栏：--uiv-lw = 200px')
-ok(wr.style.getPropertyValue('--uiv-rw') === '280px', '宽栏：--uiv-rw = 280px')
+// ── ② 宽栏 1200：左右都展开 ──
+var wide = mountAt(1200)
+var wr = wide.root
+eq(wr.getAttribute('data-lfold'), '0', '宽栏：data-lfold=0（左栏展开）')
+eq(wr.style.getPropertyValue('--uiv-lw'), '200px', '宽栏：--uiv-lw=200px')
+eq(wr.style.getPropertyValue('--uiv-rw'), '280px', '宽栏：--uiv-rw=280px')
 
-// ── 3) CSS 关键规则存在性（防"回流"/"被压成一条"复发）──
-const css = (function () {
-  let all = ''
-  for (let i = 0; i < doc.head.children.length; i++) all += doc.head.children[i].textContent || ''
-  return all
-})()
-ok(css.indexOf('.uiv-strip') >= 0, 'CSS 已注入（.uiv-strip 存在）')
-ok(/min-width:14px/.test(css), '竖条有 min-width:14px（结构上保证可见）')
-ok(/\.uiv-compose\[data-on="1"\]\{position:absolute/.test(css), '窄栏属性面板是绝对定位抽屉（结构上不可能被压成竖缝）')
-ok(/\.uiv-layers\{position:absolute;left:14px/.test(css), '图层抽屉从竖条外侧开始（不遮竖条）')
+// ── ③ 源码级样式：关键项不能缺（这里坏过两次，且测试当时是绿的 ✗）──
+var src = fs.readFileSync(path.join(WS, 'lib', 'ui', 'ui-view.js'), 'utf8')
+ok(src.indexOf('height:100%') >= 0, '竖条有整高（height:100%）')
+ok(src.indexOf('background:var(--dsw-alias-bg-layer-1,#f7f8fa)') >= 0, '竖条有底色（白底白字等于看不到）')
+ok(src.indexOf('cursor:pointer;user-select:none') >= 0, '竖条整条可点（手型 + 防选中）')
+ok(src.indexOf('bottom:26px') >= 0, '两个抽屉都留出底部待改栏（不压住待改一行）')
+ok(src.indexOf('position:absolute;right:14px') >= 0, '窄栏属性面板是右下浮动抽屉（绝对定位，不会被压成竖缝）')
 
-// ── 4) destroy 干净 ──
+// ── ④ CSS 花括号配平（不配平 = 浏览器整条丢弃 = 没样式）──
+var cssBlock = (src.split('ensureCss')[1] || '').split('document.head.appendChild')[0]
+var nOpen = cssBlock.split('{').length - 1
+var nClose = cssBlock.split('}').length - 1
+eq(nOpen, nClose, 'ensureCss 里花括号配平')
+
+// ── ⑤ 生命周期 ──
 try { narrow.v.destroy(); wide.v.destroy(); ok(true, 'destroy 不抛错') } catch (e) { ok(false, 'destroy 抛错：' + e.message) }
 
 console.log('\n  ────────────────────────')
