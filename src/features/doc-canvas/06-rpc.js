@@ -80,7 +80,7 @@ harness.handle('canvas.loadFile', async function (args) {
 })
 
 harness.handle('canvas.getRoot', async function () {
-  return { ok: true, root: docsDirBase(), override: rootOverride, docsDir: docsDir() }
+  return { ok: true, root: docsDirBase(), override: getRoot(), docsDir: docsDir() }
 })
 
 harness.handle('canvas.setRoot', async function (args) {

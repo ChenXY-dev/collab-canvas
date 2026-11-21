@@ -6,7 +6,7 @@ const fs = require('fs')
 const path = require('path')
 
 const ROOT = path.join(__dirname, '..')
-const dirs = [path.join(ROOT, 'src', 'client'), path.join(ROOT, 'src', 'host')]
+const dirs = [path.join(ROOT, 'src', 'client'), path.join(ROOT, 'src', 'features', 'doc-canvas')]
 
 for (const dir of dirs) {
   const files = fs.readdirSync(dir).filter(f => f.endsWith('.js'))

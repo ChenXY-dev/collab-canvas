@@ -294,7 +294,7 @@ async function loadFileDoc(filePath, title) {
 
 async function setRootDoc(newRoot) {
   const oldBase = docsDirBase()
-  rootOverride = newRoot
+  setRoot(newRoot)
   let migrated = 0
   for (const c of Array.from(canvases.values())) {
     if (c.filePath && oldBase && c.filePath.indexOf(oldBase) === 0) {

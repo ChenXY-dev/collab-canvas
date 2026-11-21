@@ -115,7 +115,7 @@ console.log('══ 3b. 侧模块五处齐全 ══')
   const spots = [
     ['搬运清单', 'tools/deploy.cjs'],
     ['一致性清单', 'tools/verify-all.cjs'],
-    ['服务端名单', 'src/host/11-canvas-extras.js'],
+    ['服务端名单', 'src/features/doc-canvas/11-canvas-extras.js'],
     ['浏览器加载', 'src/client/editor-panel.js'],
   ]
   sides.forEach(function (f) {
@@ -144,14 +144,15 @@ console.log('══ 3d. 结构纪律 ══')
   // ① HTTP 辅助唯一实现
   const helpers = ['httpJson', 'httpError', 'httpReadBody', 'httpReadJson']
   let hostFiles = []
-  try { hostFiles = fs.readdirSync(path.join(WS, 'src', 'host')).filter((f) => /\.js$/.test(f)) } catch (_) {}
+  const scanDirs = [path.join(WS, 'src', 'core'), path.join(WS, 'src', 'features', 'doc-canvas')]
+  try { hostFiles = scanDirs.reduce((acc, d) => acc.concat(fs.readdirSync(d).filter((f) => /\.js$/.test(f)).map((f) => ({ dir: d, file: f }))), []) } catch (_) {}
   helpers.forEach(function (h) {
-    const owners = hostFiles.filter(function (f) {
+    const owners = hostFiles.filter(function (o) {
       let t = ''
-      try { t = fs.readFileSync(path.join(WS, 'src', 'host', f), 'utf8') } catch (_) { return false }
+      try { t = fs.readFileSync(path.join(o.dir, o.file), 'utf8') } catch (_) { return false }
       return t.indexOf('function ' + h + '(') >= 0
-    })
-    const ok = owners.length === 1 && owners[0] === '01-utils.js'
+    }).map(function (o) { return o.file })
+    const ok = owners.length === 1 && owners[0] === '00-kernel.js'
     console.log('  ' + h.padEnd(16) + (ok ? '唯一实现 ✓' : ('★ 实现数量/位置不对：' + owners.join(','))))
     if (!ok) problems.push('HTTP 辅助 ' + h + ' 不是唯一实现')
   })
@@ -489,20 +490,20 @@ const GUARDS = [
   //   规格：canvas-docs/话布选区编辑区方案.md 第九节「明确不做」。
   //   这两条一旦被改回去，编辑区就会变成"永久画布"，方案的前提就塌了。
   ['编辑区不落 meta', /return c && c\.type !== 'scratch'/, 'host'],
-  ['编辑区不进清单', /c\.type !== 'scratch'/, 'src/host/09-http.js'],
+  ['编辑区不进清单', /c\.type !== 'scratch'/, 'src/features/doc-canvas/09-http.js'],
   // 2026-10-11：连续编辑必须合并成一步（自动保存的前提 —— 否则撤销栈被冲爆 ✗）
-  ['连续编辑合并', /HISTORY_MERGE_MS/, 'src/host/05-mutations.js'],
-  ['合并判据：首尾相接', /last\.after === before/, 'src/host/05-mutations.js'],
+  ['连续编辑合并', /HISTORY_MERGE_MS/, 'src/features/doc-canvas/05-mutations.js'],
+  ['合并判据：首尾相接', /last\.after === before/, 'src/features/doc-canvas/05-mutations.js'],
   // 2026-10-11：编辑区拼接 —— 分不出该改哪一处时必须**不拼**（不静默兜底）
-  ['拼接：分不出就不拼', /没有拼/, 'src/host/14-scratch-splice.js'],
-  ['拼接：钩子挂根上下文', /ctx\.root/, 'src/host/14-scratch-splice.js'],
+  ['拼接：分不出就不拼', /没有拼/, 'src/features/doc-canvas/14-scratch-splice.js'],
+  ['拼接：钩子挂根上下文', /ctx\.root/, 'src/features/doc-canvas/14-scratch-splice.js'],
   // 2026-10-14：**两次丢数据**换来的三道守卫（别的项目里 AI 追加的附录全丢 ✗）
   //   根因：会话重启会让 restore() 在**同一个进程里重跑**，而它原本无条件
   //   「从文件读内容 + 覆盖内存」→ 内存里比文件新的那份被吃掉 ✗
   //   这三条一旦被改回去就是**静默丢内容**，必须钉死 ✓
-  ['恢复前先落盘（别拿旧文件覆盖新内存）', /await flushDirty\(\)[\s\S]{0,900}metaTargets\(\)/, 'src/host/04-persistence.js'],
-  ['恢复时不覆盖有未保存改动的那份', /if \(live && live\.dirty\)/, 'src/host/04-persistence.js'],
-  ['每轮结束落盘（把暴露窗口缩到一轮内）', /turn-end flush registered/, 'src/host/04-persistence.js'],
+  ['恢复前先落盘（别拿旧文件覆盖新内存）', /await flushDirty\(\)[\s\S]{0,900}metaTargets\(\)/, 'src/features/doc-canvas/04-persistence.js'],
+  ['恢复时不覆盖有未保存改动的那份', /if \(live && live\.dirty\)/, 'src/features/doc-canvas/04-persistence.js'],
+  ['每轮结束落盘（把暴露窗口缩到一轮内）', /turn-end flush registered/, 'src/features/doc-canvas/04-persistence.js'],
   // 2026-10-14：inject 声明的**跨文件依赖** —— 删了 conversation 就炸 ✗
   //   症状：聊天里报「slash: no serializer for reference source "话布选区"」
   //   原因：lib/selref.js 的 missingServices() 要 sessions/conversation/inputTriggers
@@ -511,10 +512,10 @@ const GUARDS = [
   ['inject 含 selref 要的三个服务', /const inject = \[[^\]]*"sessions"[^\]]*"conversation"[^\]]*"inputTriggers"/]
 ]
 // which：'client'（默认，src/client/editor-panel.js）、'host'（src/host/04-persistence.js），
-// 或一条相对路径（如 'src/host/09-http.js'）。
+// 或一条相对路径（如 'src/features/doc-canvas/09-http.js'）。
 // 加这个字段是因为这一节原先只查客户端 —— 而"版本号持久化""编辑区不进清单"这类修复
 // 在别的文件里，写进 GUARDS 会永远报"缺失"（假警报比没有守卫更糟）。
-const hostSrcPath = path.join(WS, 'src/host/04-persistence.js')
+const hostSrcPath = path.join(WS, 'src/features/doc-canvas/04-persistence.js')
 const hostSrc = fs.existsSync(hostSrcPath) ? readNorm(hostSrcPath) : ''
 if (!hostSrc) { console.log('  ★ 读不到 src/host/04-persistence.js'); problems.push('持久化源码缺失') }
 const guardSrcCache = {}
@@ -550,7 +551,7 @@ if (cl) {
   if (syncBad) problems.push('setVersion 有 ' + syncBad + ' 处未同步 versionRef')
   console.log('  setVersion 调用点：' + syncOk + ' 已同步 / ' + syncBad + ' 未同步')
 }
-const hoPath = path.join(WS, 'src/host/09-http.js')
+const hoPath = path.join(WS, 'src/features/doc-canvas/09-http.js')
 if (fs.existsSync(hoPath)) {
   const ok = /if \(result && result\.conflict\)/.test(readNorm(hoPath))
   if (!ok) problems.push('历史守卫失效：host 冲突回传')

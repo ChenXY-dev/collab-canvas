@@ -9,7 +9,7 @@ const fs = require('fs')
 const path = require('path')
 
 const ROOT = path.join(__dirname, '..')
-const SRC = path.join(ROOT, 'src', 'host')
+const SRC = path.join(ROOT, 'src', 'features', 'doc-canvas')
 const built = fs.readFileSync(process.argv[2], 'utf8')
 
 // 定位 apply 函数体

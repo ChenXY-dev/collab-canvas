@@ -1,19 +1,26 @@
 // DSH Collab-Canvas · host bundle — GENERATED — DO NOT EDIT
-// 改源码 src/host/*.js 后重新构建：node tools/build.cjs
+// 架构：壳 + 共享内核 + 功能子目录（改源码后重新构建：node tools/build.cjs）
+// 功能清单（按目录自动生成）：doc-canvas
 import { defineTool } from "@deepseek-ai/dsh-tools"
 import nodefs from "node:fs"
 import path from "node:path"
 import { exec, execFile, spawn } from "node:child_process"
 export const name = 'collab-canvas-host'
 export const inject = ["timer","tools","fs","webServer","systemPrompt"]
-export function apply(ctx, config) {
+// ─── 共享内核（禁止依赖任何功能）───
+function __ccv_core__(ctx) {
 
-    // ==================== 00-ctx.js ====================
+    // ==================== 00-kernel.js ====================
+// 共享内核（core）——**禁止依赖任何功能**
+// 内容来源：原 src/host/00-ctx.js + 01-utils.js + 03-state.js 的"存储根探测"部分
+// 对外：return k（壳与各功能都只认 k）
+
+// ─── ctx 绑定 ───
 // 上下文服务引用（模块共享）——composition 插件用 injected 服务
 const fs = ctx.fs
 const policy = ctx.get('sandboxPolicy')  // 可选服务，未注入时可能 undefined
 
-    // ==================== 01-utils.js ====================
+// ─── 通用工具 + HTTP 辅助 ───
 // 通用工具函数
 function joinPath(a, b) {
   return String(a || '.').replace(/[\\/]+$/, '') + '/' + b
@@ -59,20 +66,11 @@ function httpReadJson(req) {
   return httpReadBody(req).then((buf) => JSON.parse(buf.toString('utf8')))
 }
 
-    // ==================== 03-state.js ====================
-// 画布注册表状态 + 存储根多级探测
-var canvases = new Map()   // id -> {id,title,type,content,version,filePath,history[],redoStack[],dirty,updatedAt}
-var activeId = null
-var idSeq = 0
+// ─── 存储根探测（唯一同时被"话布文档"和"UI 话布"使用的东西）───
 var rootOverride = null   // 用户显式固定的存储根（持久化于 meta）
+function getRoot() { return rootOverride }
+function setRoot(v) { rootOverride = (typeof v === 'string' && v.length > 2) ? v : null }
 
-// 插件自己的用户级目录。**关键性质：与 DSH 无关。**
-// 为什么必须有它：DSH 升级可能把 sessions / workspaceRegistry / policy.workspaceRoot
-// **全部**改指向新的默认工作区 —— 2026-09-28 实测升级后三个源都变成
-// ~/.zcode/workspace/default，于是 meta 的两个候选位置里都不再包含真正的存储根，
-// restore 读不到 rootOverride，插件当成"首次运行"在错误目录里新建了一份空的。
-// 只有这里不受影响，所以它同时是①存储根彻底探测不到时的兜底、
-// ②meta 的第三个落点（见 04-persistence 的 metaTargets）。
 function userHome() {
   return (typeof process !== 'undefined' && process.env
     && (process.env.USERPROFILE || process.env.HOME)) || ''
@@ -84,7 +82,6 @@ function fallbackBase() {
 function fallbackDocsDir() { return joinPath(fallbackBase(), 'canvas-docs') }
 
 function docsDirBase() {
-  // 多级探测：显式覆盖 > 活跃会话 cwd > workspace 注册表 > 部署根兜底
   if (rootOverride) return rootOverride
   try {
     const svc = ctx.get('sessions')
@@ -101,25 +98,46 @@ function docsDirBase() {
     if (list[0] && typeof list[0].path === 'string' && list[0].path.length > 2) return list[0].path
   } catch (e) { console.error('[collab-canvas] workspace-registry probe failed:', e && e.message) }
   if (policy !== undefined && policy.workspaceRoot) return policy.workspaceRoot
-  // ⚠️ 兜底绝不能用 '.'（进程 cwd）：DSH 的 cwd 可能就在它自己的安装目录里。
-  // 实测 2026-09-12 20:28 落到 node_modules/@deepseek-ai/dsh/lib —— 插件把
-  // file-registry.json 和 canvas-docs/.canvases.json 写进了 DSH 的包目录。
-  // 改用一个稳定的、与 DSH 无关的用户级目录。
   const fallback = fallbackBase()
   console.error('[collab-canvas] 存储根探测全部失败（sessions / workspaceRegistry / policy 都不可用），'
-    + '退到兜底目录:', fallback, '——请检查会话工作区是否正常')
+    + '退到兜底目录', fallback, '——请检查会话工作区是否正常')
   return fallback
 }
 function docsDir() { return joinPath(docsDirBase(), 'canvas-docs') }
+
+// ─── 内核导出 ───
+const k = {
+  fs: fs,
+  policy: policy,
+  utils: { joinPath: joinPath, baseName: baseName, slugify: slugify, err: err },
+  http: { httpJson: httpJson, httpError: httpError, httpReadBody: httpReadBody, httpReadJson: httpReadJson },
+  paths: { docsDir: docsDir, docsDirBase: docsDirBase, fallbackDocsDir: fallbackDocsDir, getRoot: getRoot, setRoot: setRoot }
+}
+return k
+}
+
+function __ccv_feature_doc_canvas__(ctx, k) {
+
+    // ==================== 00-bind.js ====================
+// 功能与内核之间唯一的缝：把内核成员绑回原来的名字 ✓ 这样 4000 行里的调用点一个都不用改
+const fs = k.fs
+const policy = k.policy
+const { joinPath, baseName, slugify, err } = k.utils
+const { httpJson, httpError, httpReadBody, httpReadJson } = k.http
+const docsDir = k.paths.docsDir
+const docsDirBase = k.paths.docsDirBase
+const fallbackDocsDir = k.paths.fallbackDocsDir
+const getRoot = k.paths.getRoot
+const setRoot = k.paths.setRoot
+
+    // ==================== 03-state.js ====================
+// 画布注册表状态（文档侧）—— 存储根探测已迁到 core/00-kernel.js
+var canvases = new Map()   // id -> {id,title,type,content,version,filePath,history[],redoStack[],dirty,updatedAt}
+var activeId = null
+var idSeq = 0
 function metaPath() { return joinPath(docsDir(), '.canvases.json') }
 
 // 画布对应的 md 文件「真实路径」（绝对、正斜杠）。
-// filePath 为空时按存储根 + slugify(标题) 推算（与 saveCanvas 的落盘规则一致）。
-//
-// ⚠️ 别再让调用方自己拼 "canvas-docs/<标题>.md"：那是**相对**路径，只有当
-//    「会话工作区 == 存储根」时才成立。存储根被 canvas_configure 固定到别处后
-//    （rootOverride），它指向的是工作区里的残留目录 —— 文件根本不在那儿。
-//    2026-09-14 另一会话据此报过一次「引用给出的路径不存在」。
 function canvasMdPath(c) {
   if (!c) return ''
   let p = c.filePath
@@ -205,7 +223,7 @@ async function saveCanvas(c, filePath) {
 }
 
 async function persistMeta() {
-  const payload = JSON.stringify({ activeId: activeId, rootOverride: rootOverride, canvases: Array.from(canvases.values()).filter(function (c) {
+  const payload = JSON.stringify({ activeId: activeId, rootOverride: getRoot(), canvases: Array.from(canvases.values()).filter(function (c) {
     // ⚠️ 选区编辑区（type='scratch'）**不落盘**（2026-10-11 加）。
     //   它是一次性对象：拼接成功后立刻销毁；重启即消失。
     //   规格见 canvas-docs/话布选区编辑区方案.md 第四、九节。
@@ -312,7 +330,7 @@ async function restore() {
   const meta = metas.find(function (m) { return m && typeof m.rootOverride === 'string' && m.rootOverride.length > 2 }) || metas[0] || null
   if (!meta) { console.log('[collab-canvas]', 'no previous meta (first run)'); return }
   try {
-    if (typeof meta.rootOverride === 'string' && meta.rootOverride.length > 2) rootOverride = meta.rootOverride
+    if (typeof meta.rootOverride === 'string' && meta.rootOverride.length > 2) setRoot(meta.rootOverride)
     // 兜底去重：历史 meta 里可能已经存了「同一文件挂多条记录」。
     // 两条记录各自持有内存内容，过期的旧记录一旦保存就会把文件覆盖回去，
     // 所以恢复阶段就要把重复挡掉（按归一化后的 filePath 判重，先到先得）。
@@ -666,7 +684,7 @@ async function loadFileDoc(filePath, title) {
 
 async function setRootDoc(newRoot) {
   const oldBase = docsDirBase()
-  rootOverride = newRoot
+  setRoot(newRoot)
   let migrated = 0
   for (const c of Array.from(canvases.values())) {
     if (c.filePath && oldBase && c.filePath.indexOf(oldBase) === 0) {
@@ -765,7 +783,7 @@ harness.handle('canvas.loadFile', async function (args) {
 })
 
 harness.handle('canvas.getRoot', async function () {
-  return { ok: true, root: docsDirBase(), override: rootOverride, docsDir: docsDir() }
+  return { ok: true, root: docsDirBase(), override: getRoot(), docsDir: docsDir() }
 })
 
 harness.handle('canvas.setRoot', async function (args) {
@@ -3165,7 +3183,7 @@ try {
 }
 // [[CCV-SPLICE-END]]
 
-    // ==================== 99-tail.js ====================
+    // ==================== 99-boot.js ====================
 // 启动引导：恢复持久化状态 + 注册 HTTP 端点
 ;(async function () {
   await restore()
@@ -3184,4 +3202,26 @@ try {
     console.error('[collab-canvas]', '初始化失败:', e && e.message)
   }
 })()
+}
+// ─── 壳：只做装配 ───
+function __ccv_shell__(ctx, k) {
+
+    // ==================== 90-apply.js ====================
+// 壳：只做装配。功能在 apply() 里已被逐个调用（见 build 生成的外层），
+// 这里只留一条启动日志 + 一句说明 —— 壳里不许出现任何业务符号 ✓
+try {
+  console.log('[collab-canvas]', 'shell ready · features = docs/ui（按目录存在与否自动装配）', 'docsDir =', k.paths.docsDir())
+} catch (e) {
+  console.error('[collab-canvas]', 'shell 启动日志失败（不影响功能）:', e && e.message)
+}
+}
+export function apply(ctx, config) {
+  const k = __ccv_core__(ctx)
+  const FEATURES = [__ccv_feature_doc_canvas__]
+  for (const f of FEATURES) {
+    try { f(ctx, k) } catch (e) {
+      try { console.error('[collab-canvas] 功能注册失败（已跳过）:', (e && e.message) || e) } catch (_) {}
+    }
+  }
+  return __ccv_shell__(ctx, k)
 }

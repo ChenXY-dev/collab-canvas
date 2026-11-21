@@ -75,7 +75,7 @@ async function saveCanvas(c, filePath) {
 }
 
 async function persistMeta() {
-  const payload = JSON.stringify({ activeId: activeId, rootOverride: rootOverride, canvases: Array.from(canvases.values()).filter(function (c) {
+  const payload = JSON.stringify({ activeId: activeId, rootOverride: getRoot(), canvases: Array.from(canvases.values()).filter(function (c) {
     // ⚠️ 选区编辑区（type='scratch'）**不落盘**（2026-10-11 加）。
     //   它是一次性对象：拼接成功后立刻销毁；重启即消失。
     //   规格见 canvas-docs/话布选区编辑区方案.md 第四、九节。
@@ -182,7 +182,7 @@ async function restore() {
   const meta = metas.find(function (m) { return m && typeof m.rootOverride === 'string' && m.rootOverride.length > 2 }) || metas[0] || null
   if (!meta) { console.log('[collab-canvas]', 'no previous meta (first run)'); return }
   try {
-    if (typeof meta.rootOverride === 'string' && meta.rootOverride.length > 2) rootOverride = meta.rootOverride
+    if (typeof meta.rootOverride === 'string' && meta.rootOverride.length > 2) setRoot(meta.rootOverride)
     // 兜底去重：历史 meta 里可能已经存了「同一文件挂多条记录」。
     // 两条记录各自持有内存内容，过期的旧记录一旦保存就会把文件覆盖回去，
     // 所以恢复阶段就要把重复挡掉（按归一化后的 filePath 判重，先到先得）。

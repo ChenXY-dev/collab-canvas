@@ -58,7 +58,9 @@ FEATURES.forEach(function (f) {
   const dir = 'src/features/' + f
   if (!exists(dir)) return
   const code = listJs(dir).map(function (x) { return read(dir + '/' + x) }).join('\n')
-  FEATURES.filter(function (o) { return o !== f }).forEach(function (o) {
+  // 迁移期：对方目录还没文件时跳过（否则新建的空目录会被误报）
+  var others = FEATURES.filter(function (o) { return o !== f && listJs('src/features/' + o).length > 0 })
+  others.forEach(function (o) {
     ok(code.indexOf(o) < 0, f + ' 不得引用 ' + o)
   })
 })
