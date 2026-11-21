@@ -28,12 +28,18 @@
 | B-09 | `back` / `show:` / `hide:` / `toggle:` 未实现，却仍产出 `data-go`（点了没反应） | 已修（本轮 fix-render · 方案 A） | fix-render | test-ui-actions ✓ |
 | B-10 | `cx`+`cy` 同时居中时 transform 只生效一条（已修 ✓） | 已修（aca682d） | fix-render | test-ui-pin（已有） |
 
+| B-11 | 属性面板字段不全（switch/image/list/badge/avatar/divider 只有显隐/自由定位/删除） | 已修（第二批 · fix-view2） | fix-view | test-ui-props2 ✓ |
+| B-12 | free:true + x/y/w/h 是死代码但仍可写（面板能改、渲染不生效） | 已修（第二批 · fix-render2） | fix-render | test-ui-contract ✓ |
+| B-13 | 契约 §2 platform/size 未校验；image.src / input.multiline / badge.size 未渲染 | 已修（第二批 · fix-render2） | fix-render | test-ui-contract ✓ |
+| B-14 | ui-view 仍用老入口 replaceBlockJson，结构化错误不暴露给界面 | 已修（第二批 · fix-view2） | fix-view | test-ui-props2 ✓ |
+
+
+### 第二批补充（lead 收口，子代理无权改）
+- `EDITABLE` 补 `label / items / template / inset`：面板能改、renderer 也真读，只差白名单 → 否则一改就"不支持"
+- avatar 支持 `src` 渲染成图片（契约 §3 写的是 avatar = src + size）；原来只渲染首字 → 会"能改、预览不变"
+
 ## 已知但不在本轮范围（记账，别顺手）
 
-- 属性面板只覆盖 text/button/input/col/row/card/icon；switch/image/list/badge/avatar/divider 只有"显隐/自由定位/删除"
-- `free:true + x/y/w/h` 旧实现是死代码且字段仍可写
-- 契约 §2 的 `platform`/`size` 必填校验未做
-- `image.src` / `input.multiline` / `badge.size` 契约写了但渲染不读
 
 ## 提交纪律（lead 执行）
 
