@@ -199,6 +199,18 @@ var cmp3 = findByClass(n3.root, 'uiv-compose')
 eq(cmp3 && cmp3.getAttribute('data-on'), '1', '点「属性」→ 属性栏打开')
 
 
+// ── 6) 复核意见两条（2026-11-22）：抽屉让开表头 + 表头按钮是开关 ──
+eq(n3.root.style.getPropertyValue('--uiv-top'), '80px', '抽屉 top 让开表头（表头+文档条 = 80px）')
+ok(src.indexOf('top:var(--uiv-top,0px)') >= 0, '抽屉 CSS 用 --uiv-top 定位（不再盖住表头）')
+ok(src.indexOf('function toggleLayers()') >= 0 && src.indexOf('function toggleCompose()') >= 0, '入口动作是开关（open/close/toggle）')
+// 再点一次：应关掉（data-on 回 0），而不是只能开
+if (bL && bL.listeners.click) bL.listeners.click.forEach(function (f) { f({ stopPropagation: function () {} }) })
+var layAfter = findByClass(n3.root, 'uiv-layers')
+eq(layAfter && layAfter.getAttribute('data-on'), '0', '再点「图层」→ 抽屉关掉（开关生效）')
+if (bL && bL.listeners.click) bL.listeners.click.forEach(function (f) { f({ stopPropagation: function () {} }) })
+var layThird = findByClass(n3.root, 'uiv-layers')
+eq(layThird && layThird.getAttribute('data-on'), '1', '第三次点「图层」→ 又打开（可反复）')
+
 try { narrow.v.destroy(); wide.v.destroy(); ok(true, 'destroy 不抛错') } catch (e) { ok(false, 'destroy 抛错：' + e.message) }
 
 console.log('\n  ────────────────────────')
