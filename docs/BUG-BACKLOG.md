@@ -24,7 +24,7 @@
 | B-05 | 关闭面板后 window 监听未摘（拖拽逻辑仍在跑） | 已修（本轮 fix-view） | fix-view | test-ui-fold ✓ |
 | B-06 | `replaceBlockJson` 与 `scanUiBlocks` 块编号定义不一致 → 坏文档改错屏 | 已修（本轮 fix-render · 新增 replaceBlockJsonEx） | fix-render | test-ui-blocks ✓ |
 | B-07 | `## 待改`（H2）格式下注释会追加出空小节；打勾会勾到「实现反馈」 | 已修（本轮 fix-render） | fix-render | test-ui-blocks ✓ |
-| B-08 | 首次保存没有 baseRev（列表接口的 rev 未被客户端使用）→ 首屏那一次仍可能覆盖外部改动 | 待修 | fix-view(client) | test-ui-base-rev |
+| B-08 | 首次保存没有 baseRev（列表接口的 rev 未被客户端使用）→ 首屏那一次仍可能覆盖外部改动 | 已修（本轮 lead） | fix-view(client) | test-ui-base-rev ✓ |
 | B-09 | `back` / `show:` / `hide:` / `toggle:` 未实现，却仍产出 `data-go`（点了没反应） | 已修（本轮 fix-render · 方案 A） | fix-render | test-ui-actions ✓ |
 | B-10 | `cx`+`cy` 同时居中时 transform 只生效一条（已修 ✓） | 已修（aca682d） | fix-render | test-ui-pin（已有） |
 

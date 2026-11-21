@@ -22,6 +22,14 @@
     //   ⚠️ 只是内存表（刷新页面即清空）—— 它不是版本真相，只是"我上次存的是哪版"；
     //     真相在宿主（409 = 你读之后别人写过）→ 冲突时**绝不静默覆盖** ✗
     var docRev = {}
+    // B-08：首屏就把列表里的 rev 记下来 → 第一次保存也能带 baseRev（不然首屏那次仍可能覆盖外部改动）
+    function seedDocRev(docs) {
+      try {
+        (docs || []).forEach(function (d) {
+          if (d && d.path && d.rev != null && d.rev !== '') docRev[d.path] = d.rev
+        })
+      } catch (_) {}
+    }
 
     // ── UI 话布视图组件（2026-11-06）──
     //   职责只有四件：挂载 / 卸载 / 出错要看得见 / 保存冲突要看得见 ✓
@@ -165,6 +173,7 @@
           try { (0, eval)(arr[0]); (0, eval)(arr[1]) } catch (e) { return fail('模块执行失败：' + e.message) }
           if (!window.__ccvUiView) return fail('视图模块没挂到 window')
           var src = window.__ccvUiView.liveSource()
+      seedDocRev(props && props.docs)
           return src.list().then(function (list) {
             if (dead) return
             if (!list || !list.length) {
