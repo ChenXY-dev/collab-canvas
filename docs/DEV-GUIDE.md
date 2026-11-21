@@ -2,7 +2,7 @@
 
 > 本文档从 30+ 轮迭代中总结，供任何模型/会话正确维护此插件。
 > **已从 cordis_define 动态方案迁移到 DSH composition 插件（生产部署）**。
-> 源码：`src/host/*.js` + `src/client/editor-panel.js`
+> 源码：`src/features/doc-canvas/*.js` + `src/client/editor-panel.js`
 > → 构建：`node tools/build.cjs`（npm run build）→ 产物：`dist/host.js`
 >
 > ⚠️ **2026-09-16 校正过一批错话**。旧版本有三类错误，凡是别处（含历史会话记录）
@@ -26,18 +26,18 @@
 - 启用方式：`profiles/web/package.json` 的 **`dsh.profile.bundles`** 数组里有 `collab-canvas`，
   包自身的 `package.json` 再通过 `dsh.bundle.patch` 指向本包的 `cordis.patch.yml`
   （该文件内容就是 `insert: - id: collab-canvas`）
-- **Host 半边**：`dist/host.js`（由 `tools/build.cjs` 从 `src/host/*.js` 按文件名拼出）
+- **Host 半边**：`dist/host.js`（由 `tools/build.cjs` 从 `src/features/doc-canvas/*.js` 按文件名拼出）
 - **Client 半边**：`lib/client.js` —— 独立的 `__ModuleLoader__.load` 模块，
   源文件是 `src/client/editor-panel.js`；由 package.json 的 `dsh.client` 声明加载
   ⚠️ **它不走 build.cjs**（该脚本只构建 host），由 `tools/deploy.cjs` 自动同步（见下一节）
 - 另有 `lib/selref.js`、`lib/viewer-md.js`、`lib/doc-model.js`：host **按请求实时读盘**供出去的
   独立客户端模块 —— 改完**刷新页面即生效**，不用重启
-  ⚠️ **服务端那份名单是常量**（`src/host/11-canvas-extras.js` 里的 `['doc-model.js','selref.js','viewer-md.js']`）
+  ⚠️ **服务端那份名单是常量**（`src/features/doc-canvas/11-canvas-extras.js` 里的 `['doc-model.js','selref.js','viewer-md.js']`）
      —— **新增一个侧模块必须重启 `dsh web`** 才认得出该端点 ✗（2026-10-17 踩过 ✓）
   ⚠️ 侧模块是 `new Function(src)()` 裸执行的 ✗ → **没有 `require`** ✗ 也不能用 `import`
      → 要用什么只能从 `window.__ccvKit` 借 ✓（主模块借出来的 ✓）
   ⚠️ 2026-10-11：`lib/docdrop.js` / `lib/doclink.js` **已随画布面板一起删除** ✗（别去找它们 ✓）
-- 已注册 **9 个** AI 工具（经 `ctx.tools.register`，全在 `src/host/07-tools.js`）：
+- 已注册 **9 个** AI 工具（经 `ctx.tools.register`，全在 `src/features/doc-canvas/07-tools.js`）：
   `canvas_list` / `create` / `read` / `write` / `save` / `load` / `configure` / `delete` / `locate`
 - 数据持久化到：`canvas-docs/`，会话清单在 `canvas-docs/.sessions/<sid>.json`
 
@@ -59,7 +59,7 @@ node tools/verify-all.cjs   # 上线前总检：真跑测试 + 工作区↔部�
 ```
 
 只改了客户端或侧模块时，中间那条 `build.cjs` 可以跳过（客户端不走构建）；
-**改了 `src/host/*.js` 就必须先 `build.cjs` 再 `deploy.cjs`**，顺序别倒。
+**改了 `src/features/doc-canvas/*.js` 就必须先 `build.cjs` 再 `deploy.cjs`**，顺序别倒。
 
 有 npm 的正常终端里也可以：`npm test` / `npm run build` / `npm run deploy` / `npm run verify`。
 （`npm` 在某些受限 shell 里起不来，所以**以直接跑 node 的那四条命令为准**。）
@@ -68,7 +68,7 @@ node tools/verify-all.cjs   # 上线前总检：真跑测试 + 工作区↔部�
 
 | 改了什么 | 怎么才能生效 |
 | --- | --- |
-| `src/host/*.js` → `dist/host.js` | `build.cjs` + `deploy.cjs` + **完全重启 dsh web** |
+| `src/features/doc-canvas/*.js` → `dist/host.js` | `build.cjs` + `deploy.cjs` + **完全重启 dsh web** |
 | `src/client/editor-panel.js` → `lib/client.js` | `deploy.cjs`（会自动同步这步）+ **刷新页面** |
 | `lib/selref.js` 等侧模块 | `deploy.cjs` + **刷新页面**（host 按请求读盘） |
 
@@ -98,7 +98,7 @@ node tools/deploy-all.cjs --check   # 只看差哪几份，一个字节都不动
 1. **先同步客户端** —— `src/client/editor-panel.js` → `lib/client.js`
    （这两份确认过是纯拷贝、内容完全相同，所以脚本可以代劳；
    以前那步"必须手工"是因为 `build.cjs` 不管客户端这一半）。
-2. **先查构建是否过期** —— `dist/host.js` 比 `src/host/*.js` 旧就直接拒绝搬运
+2. **先查构建是否过期** —— `dist/host.js` 比 `src/features/doc-canvas/*.js` 旧就直接拒绝搬运
    并提示先跑 `build.cjs`，防止把旧的服务端推上去。
 
 搬完还会把 7 份**读回来再逐个校验**，不给"搬了但没生效"留缝。

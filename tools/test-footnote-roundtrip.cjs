@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// round-trip 测试：从 editor-panel.js 源码里抽出真实的 htmlToMd / mdToHtml，
+// round-trip 测试：从客户端**拼装产物**里抽出真实的 htmlToMd / mdToHtml，
 // 用极简 DOM shim 跑一遍，验证「脚注 / 表格 / 引用 / 代码块」在往返中不退化。
+// （2026-11-21 客户端三分后，转换函数在 src/client/features/doc-canvas.js；
+//   这里读 assemble() 的结果，跟浏览器真正加载的那份一致。）
 'use strict'
 const fs = require('fs')
 const path = require('path')
 
-const SRC = path.join(__dirname, '..', 'src', 'client', 'editor-panel.js')
-const src = fs.readFileSync(SRC, 'utf8')
+const src = require('./lib/client-assemble.cjs').assemble().source
 
 // ─── 从源码中按大括号配平抽出函数源码 ────────────────
 function extract(fnDecl) {

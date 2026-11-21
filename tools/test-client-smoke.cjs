@@ -10,7 +10,7 @@
 // 做法：
 //   ① 造一个假 window（__ModuleLoader__ / document / fetch / localStorage …）
 //   ② 用假 React 提供 useState/useEffect/useRef/useMemo/createElement/Component
-//   ③ 执行 src/client/editor-panel.js，拿到 { apply, inject }
+//   ③ 执行 tools/lib/client-assemble.cjs 拼出来的客户端源码，拿到 { apply, inject }
 //   ④ 跑 apply(ctxStub)，断言"标签页注册成功"
 //   ⑤ **把注册进去的组件真的调用一次**（假 hooks 会返回固定值）
 //      → 组件顶层的 undefined 引用会当场抛错 ✓ 这正是我们要抓的 ✓
@@ -106,7 +106,10 @@ function makeWindow() {
 }
 
 // ── ③ 装载客户端模块 ──
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'src', 'client', 'editor-panel.js'), 'utf8')
+//   客户端源码已拆成「壳 + 功能」零件：这里读拼装器（assemble）拼出来的**最终产物**，
+//   而不是读某一个源文件 —— 这样漏了一个零件会在这里当场红，而不是等浏览器白屏。
+const { assemble } = require('./lib/client-assemble.cjs')
+const SRC = assemble().source
 const win = makeWindow()
 let captured = null
 win.__ModuleLoader__ = {

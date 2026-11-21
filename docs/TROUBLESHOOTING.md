@@ -31,14 +31,14 @@
 ② 有没有「[拼接] 钩子触发第 N 次」？
    没有 → 事件作用域错了。事件只往上冒到**祖先**，
           插件自己的 ctx 是 agent 作用域的**兄弟分支**，收不到 ✗
-          必须挂 ctx.root —— 见 src/host/14-scratch-splice.js 的注册段
+          必须挂 ctx.root —— 见 src/features/doc-canvas/14-scratch-splice.js 的注册段
 
 ③ 有没有「[拼接] 用注入时留下的引用 N 条」？
    没有 / 显示"没有注入时留下的引用，退回现解析：0 条"
         → 缓存被"空读"覆盖了。同一轮里注入会被调多次，而**不同通道读出来不一样**：
           队列那条带引用 ✓ / 界面那条不带 ✗
           规则：**只在看到引用时才写缓存**，读出来就立刻清空
-          —— 见 src/host/13-selref-context.js 里 ccvLastTurnRefs 的注释
+          —— 见 src/features/doc-canvas/13-selref-context.js 里 ccvLastTurnRefs 的注释
 
 ④ 有没有「[拼接] 引用 N 条，其中配到编辑区 0 个」？
    有 → 配对断了。看 pinCode 绑定：建区时 host 记的 pinCode 与注入时找的那笔上报
@@ -53,8 +53,8 @@
    → 落盘/刷新那一层：见第 2 节
 ```
 
-**相关代码**：`src/host/14-scratch-splice.js`（拼接）·
-`src/host/13-selref-context.js`（注入与配对）· `src/host/09-http.js`（建区）
+**相关代码**：`src/features/doc-canvas/14-scratch-splice.js`（拼接）·
+`src/features/doc-canvas/13-selref-context.js`（注入与配对）· `src/features/doc-canvas/09-http.js`（建区）
 
 ---
 
@@ -70,7 +70,7 @@
 机制（2026-10-14 修）：restore() 会在**同一个进程里被重跑**
   （会话重启 / 插件重载），而它原本无条件「从文件读内容 + 覆盖内存」✗
   → 内存里比文件新的那份被吃掉 ✗ 而且 dirty 被设成 false，连"还没存"都看不出来 ✗
-三道闸（都在 src/host/04-persistence.js）：
+三道闸（都在 src/features/doc-canvas/04-persistence.js）：
   ① restore() 最前面先 await flushDirty()      —— 先落盘再读文件
   ② 绝不覆盖「内存里有未保存改动」的那一份      —— 落盘失败时兜底
   ③ 每轮结束落一次盘（turn-stopping / turn/end）—— 把暴露窗口从"几轮"缩到"一轮内"
@@ -94,7 +94,7 @@
   所以部署要用 `npm run deploy`（扫全部 profile），不是 deploy:one ✗
   —— 见 tools/deploy-all.cjs 的注释（那次"部署了界面没变"就是这么来的）
 
-宿主改动（src/host/*.js）必须**完全重启** dsh web；客户端（src/client / lib）刷新即可。
+宿主改动（src/features/doc-canvas/*.js）必须**完全重启** dsh web；客户端（src/client / lib）刷新即可。
 ```
 
 ---
@@ -167,7 +167,7 @@
 
 ```
 host 测试是**从 dist/host.js 里切真代码**跑的（不是照抄一份）✓
-所以：改完 src/host/*.js 必须 `npm run build` 再跑测试 ✗
+所以：改完 src/features/doc-canvas/*.js 必须 `npm run build` 再跑测试 ✗
       忘了 build 就会"改了代码测试还是绿的"（或反过来）✗
 
 切块的两个坑：
@@ -259,7 +259,7 @@ host 测试是**从 dist/host.js 里切真代码**跑的（不是照抄一份）
 ## 附：常用命令
 
 ```bash
-npm run build     # src/host/*.js → dist/host.js；src/client/editor-panel.js → lib/client.js
+npm run build     # src/features/doc-canvas/*.js → dist/host.js；src/client/editor-panel.js → lib/client.js
 npm test          # 全部回归测试（8 份）
 npm run deploy    # 搬到**所有** profile（不是某一个 ✗）
 npm run verify    # 总检：git 状态 / 版本一致 / 守卫

@@ -3,14 +3,14 @@
 //
 // 为什么要有这个脚本（2026-09-16）：
 //   在此之前"让改动生效"要靠人手做两件最容易做错的事：
-//     ① 客户端源码 src/client/editor-panel.js 手工拷成 lib/client.js
-//        —— 因为 tools/build.cjs 只构建 host，不构建客户端；
+//     ① 客户端源码（2026-11-21 起是 src/client/** 的零件）要先拼成 lib/client.js
+//        —— 这步现在由 tools/build-client.cjs 负责，本脚本只**检查新鲜度**；
 //     ② 再把 7 份文件挨个拷进部署目录，然后凭记忆判断有没有漏。
 //   漏一份的表现是"界面毫无异常、就是没生效"，最难查。
 //     ③ dist/host.js 忘了重新构建就搬运 —— 会把旧的服务端推上去。
 //
 // 本脚本做三件事：
-//   1. 先同步客户端（src/client/editor-panel.js → lib/client.js，纯拷贝）；
+//   1. 检查 lib/client.js 是否比 src/client/** 旧（旧 = 忘了 build-client，直接拒绝搬运）；
 //   2. 检查 dist/host.js 是否比 src/host/*.js 旧（旧 = 忘了构建，直接拒绝搬运）；
 //   3. 把 7 份挨个搬到部署目录，搬完再读回来逐个校验，不给"搬了但没生效"留缝。
 //
@@ -41,8 +41,7 @@ const DP = process.env.CCV_DEPLOY_DIR ||
 
 const CHECK_ONLY = process.argv.includes('--check')
 
-// 客户端源文件 → 它在线上的那份（纯拷贝，无构建步骤）
-const CLIENT_SRC = 'src/client/editor-panel.js'
+// 客户端产物 → 它在线上的那份（产物由 tools/build-client.cjs 拼装，本脚本只检查新鲜度）
 const CLIENT_OUT = 'lib/client.js'
 
 // 要和工作区保持一致的全部文件（与 verify-all.cjs 第 3 节同一份清单）
@@ -52,7 +51,7 @@ const CLIENT_OUT = 'lib/client.js'
 //    → 而且那个 500 在控制台里一直没人看 ✗
 //  教训：**新增一个侧模块 = 同时改四处** ✓
 //     ① lib/ 里真的建了文件 ✓  ② 本清单 ✓
-//     ③ src/host/11-canvas-extras.js 的名单 ✓  ④ src/client/editor-panel.js 的加载列表 ✓
+//     ③ src/host/11-canvas-extras.js 的名单 ✓  ④ src/client/00-core.js 的加载列表 ✓
 //   少任何一处都是**静默失效** ✗（不报错、只是功能不发生 ✓）
 const FILES = [
   'dist/host.js',
@@ -99,29 +98,33 @@ if (!fs.existsSync(DP)) {
   process.exit(1)
 }
 
-/* ═══ 1. 先同步客户端（那步以前"必须手工"的） ═══ */
-console.log('\n══ 1. 客户端同步（build.cjs 不管这一半）══')
-const csPath = path.join(ROOT, CLIENT_SRC)
-const coPath = path.join(ROOT, CLIENT_OUT)
-if (!fs.existsSync(csPath)) {
-  problems.push(CLIENT_SRC + ' 不存在')
-  console.log('  ★ 找不到 ' + CLIENT_SRC)
-} else if (same(csPath, coPath)) {
-  console.log('  已一致，无需同步 ✓')
-} else if (CHECK_ONLY) {
-  problems.push(CLIENT_OUT + ' 待同步')
-  console.log('  ★ ' + CLIENT_OUT + ' 与源文件不一致（需要同步）')
+/* ═══ 1. 客户端产物是否比零件新（2026-11-21 客户端三分之后）═══ */
+console.log('\n══ 1. lib/client.js 是否比 src/client/ 的零件新 ══')
+const clientOutPath = path.join(ROOT, CLIENT_OUT)
+let newestClientPart = null
+;(function walkClient(dir) {
+  let entries = []
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch (_) { return }
+  entries.forEach(function (e) {
+    const p = path.join(dir, e.name)
+    if (e.isDirectory()) { walkClient(p); return }
+    if (!e.isFile() || !e.name.endsWith('.js')) return
+    const m = fs.statSync(p).mtimeMs
+    if (!newestClientPart || m > newestClientPart.mtimeMs) {
+      newestClientPart = { mtimeMs: m, rel: path.relative(ROOT, p) }
+    }
+  })
+})(path.join(ROOT, 'src', 'client'))
+
+if (!fs.existsSync(clientOutPath)) {
+  problems.push('lib/client.js 不存在，先跑 node tools/build-client.cjs')
+  console.log('  ★ lib/client.js 不存在 —— 先跑：node tools/build-client.cjs')
+} else if (newestClientPart && fs.statSync(clientOutPath).mtimeMs < newestClientPart.mtimeMs) {
+  problems.push('lib/client.js 比 ' + newestClientPart.rel + ' 旧，需要重新构建')
+  console.log('  ★ 构建过期：' + newestClientPart.rel + ' 比 lib/client.js 新')
+  console.log('    → 先跑：node tools/build-client.cjs，再重新搬运')
 } else {
-  try {
-    fs.copyFileSync(csPath, coPath)
-    const ok = same(csPath, coPath)
-    console.log('  已从 ' + CLIENT_SRC + ' 同步 → ' + CLIENT_OUT +
-      (ok ? '  ✓' : '  ★ 同步后仍不一致'))
-    if (!ok) problems.push(CLIENT_OUT + ' 同步后仍不一致')
-  } catch (e) {
-    problems.push('同步 ' + CLIENT_OUT + ' 失败：' + e.message)
-    console.log('  ★ 同步失败：' + e.message)
-  }
+  console.log('  产物不比零件旧 ✓')
 }
 
 /* ═══ 2. 构建是否过期（旧产物别往线上搬） ═══ */
@@ -201,7 +204,7 @@ if (CHECK_ONLY) {
   } else {
     console.log('有 ' + problems.length + ' 处需要处理：')
     problems.forEach(function (p) { console.log('  · ' + p) })
-    console.log('\n去掉 --check 再跑一次即可搬运（会先补上客户端同步）。')
+    console.log('\n去掉 --check 再跑一次即可搬运（客户端产物过期会先要求 build-client）。')
   }
 } else if (problems.length === 0) {
   console.log('搬运完成 ✓   本次搬了 ' + copied + ' 份，' + skipped + ' 份本来就一致')

@@ -2,12 +2,13 @@
 // 往返实验室：抽出编辑器真实的 mdToHtml / htmlToMd，配最小 DOM 垫片，
 // 实测「markdown → HTML → markdown」的保真度。
 // 用法：node tools/roundtrip-lab.cjs
+// （2026-11-21 客户端三分后，转换函数在 src/client/features/doc-canvas.js；
+//   这里读 assemble() 的产物，跟浏览器真正加载的那份一致。）
 'use strict'
 const fs = require('fs')
 const path = require('path')
 
-const SRC = path.join(__dirname, '..', 'src', 'client', 'editor-panel.js')
-const code = fs.readFileSync(SRC, 'utf8')
+const code = require('./lib/client-assemble.cjs').assemble().source
 
 // ─── 1. 按大括号配对抽出函数全文 ──────────────────────────────
 function extractFn(source, header) {

@@ -27,6 +27,15 @@ const DP = process.env.CCV_DEPLOY_DIR ||
 
 let problems = []
 
+// 客户端源码 = 拼装器拼出来的**最终产物**（2026-11-21 客户端三分）。
+// 下面所有原来读 src/client/editor-panel.js 的地方都改读它 —— 少一个零件会在这里当场红。
+let clientSrc = ''
+try {
+  clientSrc = require('./lib/client-assemble.cjs').assemble().source
+} catch (e) {
+  problems.push('客户端源码拼装失败：' + ((e && e.message) || e))
+}
+
 /** 读文本并把换行符统一成 \n —— 跨 git/工作区比较前必须先过这一道。 */
 function readNorm(p) {
   return fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n')
@@ -116,7 +125,7 @@ console.log('══ 3b. 侧模块五处齐全 ══')
     ['搬运清单', 'tools/deploy.cjs'],
     ['一致性清单', 'tools/verify-all.cjs'],
     ['服务端名单', 'src/features/doc-canvas/11-canvas-extras.js'],
-    ['浏览器加载', 'src/client/editor-panel.js'],
+    ['浏览器加载', 'src/client/00-core.js'],
   ]
   sides.forEach(function (f) {
     const missing = []
@@ -178,8 +187,7 @@ console.log('══ 3d. 结构纪律 ══')
   if (!hasTest) problems.push('纯逻辑层没有测试')
 
   // ④ 关键算法不许回退到客户端（防重构被改回去）
-  let cl = ''
-  try { cl = fs.readFileSync(path.join(WS, 'src', 'client', 'editor-panel.js'), 'utf8') } catch (_) {}
+  const cl = clientSrc
   const noRollback = [
     ['分组实现未回退', 'var byEff = {}'],
     ['地址编码未回退', 'function ccvEncSeg'],
@@ -222,12 +230,14 @@ console.log('══ 3g. 客户端冒烟 ══')
 //   "工厂里用到的依赖"和"调用处传进来的"必须**一一对上** ✗
 //   漏一个不会报错，而是静默 undefined ✓ 最难查的那类 bug ✓
 //   → 这条守卫把它变成"当场红" ✓
+//   ⚠️ 2026-11-21 客户端三分后：那个工厂已随拆分消失（视图改由功能注册表挂载），
+//      本节的依赖传递检查由 tools/test-client-split.cjs 的"降级构建可渲染"接手；
+//      这里保留"读拼装产物"的形式，工厂不存在时明确跳过（不假绿、不假红）。
 console.log('')
 console.log('══ 3f. 依赖传递 ══')
 ;(function () {
-  let src = ''
-  try { src = fs.readFileSync(path.join(WS, 'src', 'client', 'editor-panel.js'), 'utf8') } catch (_) {}
-  if (!src) { console.log('  ★ 读不到 editor-panel.js'); problems.push('依赖传递：读不到源码'); return }
+  const src = clientSrc
+  if (!src) { console.log('  ★ 读不到拼装后的客户端源码'); problems.push('依赖传递：读不到源码'); return }
   const lines = src.split(/\r?\n/)
   const s = lines.findIndex(function (l) { return /function ccvMakeFeatureTab\(/.test(l) })
   if (s < 0) { console.log('  （当前没有模块级 UI 工厂，跳过）'); return }
@@ -302,7 +312,8 @@ console.log('══ 3e. 体积纪律 ══')
     return null
   }
   const budget = [
-    ['src/client/editor-panel.js', 'apply', 350, 'apply()（客户端接线）'],
+    // 2026-11-21 客户端三分后，apply 在壳零件里（原来在 134KB 单文件的尾部）
+    ['src/client/20-shell.js', 'apply', 350, 'apply()（客户端接线）'],
     ['lib/viewer-md.js', 'BodyInner', 770, 'BodyInner（查看器正文）'],
   ]
   budget.forEach(function (b) {
@@ -348,7 +359,14 @@ console.log('══ 3h. hook 抽取进度 ══')
 console.log('')
 console.log('══ 3c. hook 不在循环/回调里 ══')
 ;(function () {
-  const targets = ['src/client/editor-panel.js']
+  // 2026-11-21 客户端三分：逐个零件扫（比扫单文件更严格 —— 谁都不许把 hook 写进回调）
+  const targets = [
+    'src/client/00-core.js',
+    'src/client/10-kit.js',
+    'src/client/features/doc-canvas.js',
+    'src/client/features/ui-canvas.js',
+    'src/client/20-shell.js',
+  ]
   targets.forEach(function (rel) {
     let src = ''
     try { src = fs.readFileSync(path.join(WS, rel), 'utf8') } catch (_) { console.log('  ★ 读不到 ' + rel); problems.push('hook 检查读不到 ' + rel); return }
@@ -377,9 +395,8 @@ console.log('══ 3c. hook 不在循环/回调里 ══')
 // 它们是**文本匹配**，不是行为测试 —— 真正的行为由第 2 节那 485 条断言负责。
 console.log('')
 console.log('══ 4. 历史修复守卫（源码文本匹配，非行为测试）══')
-const clPath = path.join(WS, 'src/client/editor-panel.js')
-const cl = fs.existsSync(clPath) ? readNorm(clPath) : ''
-if (!cl) { console.log('  ★ 读不到 src/client/editor-panel.js'); problems.push('客户端源码缺失') }
+const cl = clientSrc
+if (!cl) { console.log('  ★ 读不到拼装后的客户端源码'); problems.push('客户端源码缺失') }
 const GUARDS = [
   // ⚠️ 2026-10-11：画布面板（CanvasPanel，1617 行）整体删除，"改文档"这件事整体搬到了
   //    自带查看器（lib/viewer-md.js）。下面这几条的**不变量没变**（并发保护、冲突不静默
@@ -396,10 +413,12 @@ const GUARDS = [
   //   → 两条守卫：
   //      ① 清单行是**独立子组件**（CcvRow ✓）不是回调里调 hook ✓
   //      ② 整个文件里"回调体内出现 React.use*"是**零** ✗
+  // 2026-11-21 客户端三分：CcvRow 在 features/doc-canvas.js、错误边界在 10-kit.js，
+  //   两者都在拼装产物的同一个闭包里 → 守卫默认查 assemble() 的结果。
   ['P0 清单行是独立子组件（不是 .map 回调里调 hook）',
-    /function CcvRow\(props\)/, 'src/client/editor-panel.js'],
+    /function CcvRow\(props\)/],
   ['P0 标签页有错误边界（崩了看得见原因，不再纯空白）',
-    /extends React\.Component/, 'src/client/editor-panel.js'],
+    /extends React\.Component/],
   // 2026-10-15 第三次修：把"猜内容变没变"的四道守卫**全摘掉**了 ✗
   //   原因：只要猜错一次 → React 重设 innerHTML → 闪一下 ✗
   //     （主人现场：插入表格时闪一下 → execCommand 落空 → 要重插 ✗）
@@ -443,7 +462,7 @@ const GUARDS = [
   //     —— 全链路**一句报错都没有** ✗ 只是功能不发生 ✓（最难查的那种 ✓）
   //   规矩：**新增一个侧模块 = 五处同时改** ✓ 少一处就是静默失效 ✗
   //     lib/ 里真建了 ✓ tools/deploy.cjs ✓ tools/verify-all.cjs ✓
-  //     src/host/11-canvas-extras.js ✓ src/client/editor-panel.js ✓
+  //     src/host/11-canvas-extras.js ✓ src/client/00-core.js ✓
   //   （这几条由下面的 5 个专门检查跑 ✓ 见 "侧模块齐全" 一节 ✓）
   ['P1 模型：parse/serialize/roundTrip 都在',
     /var API = \{ parse: parse, serialize: serialize, roundTrip: roundTrip/, 'lib/doc-model.js'],
@@ -511,7 +530,7 @@ const GUARDS = [
   //   守卫写成"三项都在 inject 里" ✓ 以后再"清理未用声明"会被这条挡住 ✓
   ['inject 含 selref 要的三个服务', /const inject = \[[^\]]*"sessions"[^\]]*"conversation"[^\]]*"inputTriggers"/]
 ]
-// which：'client'（默认，src/client/editor-panel.js）、'host'（src/host/04-persistence.js），
+// which：'client'（默认，客户端拼装产物 assemble()）、'host'（src/host/04-persistence.js），
 // 或一条相对路径（如 'src/features/doc-canvas/09-http.js'）。
 // 加这个字段是因为这一节原先只查客户端 —— 而"版本号持久化""编辑区不进清单"这类修复
 // 在别的文件里，写进 GUARDS 会永远报"缺失"（假警报比没有守卫更糟）。

@@ -22,7 +22,8 @@ const strip = function (s) {
 const uiCanvas = strip(read('lib/ui/ui-canvas.js'))
 const uiView = strip(read('lib/ui/ui-view.js'))
 const uiPage = strip(read('lib/ui/ui-page.html'))
-const client = strip(read('src/client/editor-panel.js'))
+// 2026-11-21 客户端三分后，面板入口在拼装产物里（壳 + features/ui-canvas.js）
+const client = strip(require('./lib/client-assemble.cjs').assemble().source)
 
 // 1) UI 话布模块不得引用文档模块的任何符号/文件
 const docSymbols = ['__ccvDoc', 'docModel', 'viewer-md', 'viewerMd', 'ccv-logic', 'ccvLogic', 'selref', 'window.__ccvDoc']
