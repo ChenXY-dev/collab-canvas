@@ -3,17 +3,34 @@ function initUiHttp(ctx, webServer) {
   // UI 话布 · 文档清单（2026-11-06）：直接扫 canvas-docs 目录里的 .md
   //   不用 /api/canvas/list：那是登记表，只有被打开过的文件才在里面（本次实测条数 0）
   //   这里要的是磁盘上所有含 ui 块的 md，直接读目录最可靠
+  //
+  //   2026-11-22 两个**纯新增**查询参数（不带参数时行为与以前逐字节一致 ✓ 老客户端不看它们 ✓）：
+  //     ?all=1   → 连"没有 ui 块"的 .md 也返回，并给每篇带 hasUi
+  //                用途：客户端区分两种空态（"还没有任何文档" vs "这篇没有块"，见 P0-4）
+  //     ?meta=1  → 不返回 md 正文，只回 name/title/rev/hasUi
+  //                用途：外部改动探测每 8 秒拉一次（P1-6），不该拖着整篇正文跑
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/docs', handler: async (req, res) => {
     try {
+      const url = new URL(req.url, 'http://x')
+      const withAll = url.searchParams.get('all') === '1'
+      const metaOnly = url.searchParams.get('meta') === '1'
       const dir = docsDir()
       const names = nodefs.readdirSync(dir).filter((n) => /\.md$/i.test(n))
       const out = []
       for (const name of names) {
         try {
           const md = nodefs.readFileSync(path.join(dir, name), 'utf8')
-          if (md.indexOf('```ui') < 0) continue
-          // rev：给客户端当首次保存的 baseRev 用（2026-11-20 加，纯新增字段 ✓ 老客户端不看它 ✓）
-          out.push({ name, title: name.replace(/\.md$/i, ''), md, rev: uiSaveRev(md) })
+          const hasUi = md.indexOf('```ui') >= 0
+          if (!withAll && !hasUi) continue
+          const item = {
+            name, title: name.replace(/\.md$/i, ''),
+            // rev：给客户端当首次保存的 baseRev 用（2026-11-20 加，纯新增字段 ✓ 老客户端不看它 ✓）
+            rev: uiSaveRev(md),
+            // hasUi（2026-11-22）：空态卡片用它区分"没文档"和"这篇没块"
+            hasUi,
+          }
+          if (!metaOnly) item.md = md
+          out.push(item)
         } catch (_) {}
       }
       httpJson(res, { ok: true, docs: out })
@@ -68,6 +85,56 @@ function initUiHttp(ctx, webServer) {
       // ④ 原子替换
       uiSaveWriteAtomic(full, md)
       httpJson(res, { ok: true, name: name, bytes: md.length, rev: uiSaveRev(md) })
+    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+  }}))
+  // UI 话布 · 备份列表（2026-11-22 · 给"后悔药"开一个界面入口）
+  //   评审 C-11 / P0-3：备份其实一直有（每次覆盖前 uiSaveBackup 写在 .ui-save-backup），
+  //   但只在隐藏目录里，界面上没有一个字 —— 等于没有。
+  //   本端点**只读**：解析备份文件名（<name>.md.<YYYYMMDD>T<HHmmssSSS>[-n].bak）成
+  //   时间/大小/rev，并把正文一起回给客户端。
+  //   "恢复"不在这里新开写盘路径 —— 客户端拿到正文后走已有的 /save（覆盖前宿主还会再
+  //   备份一份当前内容）→ 恢复本身也是可撤回的，不新增丢数据的可能。
+  //     GET /api/canvas/ui/backups             → 所有文档的备份
+  //     GET /api/canvas/ui/backups?name=x.md   → 只看这一篇
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/backups', handler: async (req, res) => {
+    try {
+      if (req.method && req.method !== 'GET') { httpError(res, 405, { ok: false, error: '只收 GET' }); return }
+      const url = new URL(req.url, 'http://x')
+      const want = String(url.searchParams.get('name') || '')
+      if (want && (!/\.md$/i.test(want) || /[\\/]/.test(want))) {
+        httpError(res, 400, { ok: false, error: '文件名不合法（须为 xxx.md 且不含路径）' }); return
+      }
+      const dir = path.join(docsDir(), UI_BACKUP_DIR)
+      let files = []
+      try { files = nodefs.readdirSync(dir) } catch (_) { files = [] }
+      const re = /^(.+\.md)\.(\d{8})T(\d{9})(?:-(\d+))?\.bak$/i
+      const groups = new Map()
+      for (const f of files) {
+        const m = re.exec(f)
+        if (!m) continue                       // 手工放的 .bak（如 .manual-restore.bak）不算
+        const name = m[1]
+        if (want && name !== want) continue
+        let bytes = 0, md = ''
+        try {
+          const st = nodefs.statSync(path.join(dir, f))
+          bytes = st.size || 0
+          md = nodefs.readFileSync(path.join(dir, f), 'utf8')
+        } catch (_) { continue }
+        const at = m[2].slice(0, 4) + '-' + m[2].slice(4, 6) + '-' + m[2].slice(6, 8)
+          + ' ' + m[3].slice(0, 2) + ':' + m[3].slice(2, 4) + ':' + m[3].slice(4, 6)
+          + '.' + m[3].slice(6, 9)
+        if (!groups.has(name)) groups.set(name, [])
+        groups.get(name).push({ file: f, at, stamp: m[2] + 'T' + m[3], bytes, rev: uiSaveRev(md), md })
+      }
+      const docsOut = []
+      for (const entry of groups.entries()) {
+        const name = entry[0], list = entry[1]
+        // 新的在前（stamp 定宽 → 字典序就是时间序）
+        list.sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : 0))
+        docsOut.push({ name, backups: list })
+      }
+      docsOut.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      httpJson(res, { ok: true, dir, docs: docsOut })
     } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
   }}))
 
