@@ -1,6 +1,9 @@
 // UI 话布 · 布局层专项回归（2026-11-22 布局层重写配套）
 //
 // 验收基准：docs/UI-LAYOUT-SPEC.md（§1 三种状态 / §2 结构 / §3 断点 / §4 验收）
+// 2026-11-22 二次修复：断点不再是 CSS @media，改成 JS 按**面板**宽度写 data-wide 属性驱动 ——
+//   @media 量的是窗口宽度，DSH 面板 854px / 窗口 1920px 时永远匹配，左右两列被压成 14px 竖缝 ✗
+//   所以这里断言的是「属性驱动 + JS 阈值唯一 + CSS 里没有 @media 宽度判断」，不是「只有一段 @media」
 // 为什么单独一份：布局层坏过三次（列宽算成 0、CSS 未闭合、元素顺序错、入口挪位置），
 //   既有测试只盯着「功能」，盯不住「结构」。这份把结构、显隐、断点、入口变成可断言的事实。
 //
@@ -281,20 +284,25 @@ function ruleBody(css, head) {
   return null
 }
 var B = braceStats(CSS)
-var MEDIA = mediaBlocks(CSS)
-var media = MEDIA.length ? MEDIA[0] : { header: '', body: '', full: '' }
+var MEDIA = mediaBlocks(CSS)   // 只用来断言「没有 @media 宽度判断」；宽栏已改成 data-wide 属性驱动
 
 console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.md §1/§4）══')
 
-// ── 0) 样式表本身：配平、单断点、无可见性变量 hack ────────────────
+// ── 0) 样式表本身：配平、无 @media 宽度判断、无可见性变量 hack ──────
 ;(function () {
   ok(!!styleEl, '模块加载后 <style> 已注入 head（id=ccv-ui-view-style）')
   ok(CSS.length > 500, '样式文本非空（实际 ' + CSS.length + ' 字符）')
   eq(B.opens, B.closes, 'CSS 花括号配平（{ 数 == } 数）')
   ok(B.min === 0 && B.depth === 0, 'CSS 层级从不穿底、结尾回到 0（没有未闭合规则）')
-  eq(MEDIA.length, 1, '只有一段 @media（唯一断点）')
-  eq(media.header, '@media (min-width:1000px){', '@media 断点是 min-width:1000px')
-  ok(media.full.length > 100 && media.full.charAt(media.full.length - 1) === '}', '@media 成套闭合')
+  // ★ 2026-11-22 修：断点不许再交给 CSS 的 @media —— 它量的是**窗口**宽度，
+  //   而 DSH 的话布面板只有 854px（窗口 1920px）→ 媒体查询永远匹配 ✗
+  //   现在：JS 按面板宽度写 data-wide，CSS 只认 [data-wide="1"]
+  var WIDTH_MEDIA = MEDIA.filter(function (m) { return /min-width|max-width/.test(m.header) })
+  eq(WIDTH_MEDIA.length, 0, 'CSS 里不再有 @media 宽度判断（宽栏改由 data-wide 属性驱动；CSS 共 ' + MEDIA.length + ' 段 @media）')
+  ok(CSS.indexOf('min-width:1000px') < 0 && CSS.indexOf('max-width:1000px') < 0,
+    'CSS 里不再出现 1000px 阈值字面值（阈值只在 JS）')
+  ok(CSS.indexOf('[data-ccv-uiv]{display:grid') < 0,
+    '宽栏栅格没有挂在裸 [data-ccv-uiv] 上（挂上去窄栏也会被拉成三栏 ✗）')
   ok(CSS.indexOf('max-height:0') < 0, '没有用 max-height:0 控制显隐（spec §2 禁止）')
   ok(CSS.indexOf('position:fixed') < 0, '没有把属性栏做成浮动框（spec §0.2 禁止）')
   ok(CSS.indexOf('float:') < 0, '没有用 float 布局（不稳定，且不属于这套结构）')
@@ -328,19 +336,31 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   eq(ruleBody(CSS, '[data-ccv-uiv] .uiv-strip[data-on="1"]{'), 'display:flex', '竖条显隐走 data-on=1→display:flex')
   eq(ruleBody(CSS, '[data-ccv-uiv] .uiv-strip[data-on="0"]{'), 'display:none', '竖条显隐走 data-on=0→display:none')
 
-  ok(media.body.indexOf('grid-template-areas:"hd hd hd" "chips chips chips" "layers stage compose" "todo todo todo"') >= 0,
+  var wideRoot = ruleBody(CSS, '[data-ccv-uiv][data-wide="1"]{')
+  ok(!!wideRoot && wideRoot.indexOf('display:grid') >= 0,
+    '宽栏根规则挂在 [data-ccv-uiv][data-wide="1"] 上（display:grid）')
+  ok(!!wideRoot && wideRoot.indexOf('grid-template-areas:"hd hd hd" "chips chips chips" "layers stage compose" "todo todo todo"') >= 0,
     '宽栏栅格区域 = 图层列 | 画布 | 属性列（第 3 列）')
-  ok(media.body.indexOf('var(--uiv-lw') >= 0 && media.body.indexOf('var(--uiv-rw') >= 0,
+  ok(!!wideRoot && wideRoot.indexOf('var(--uiv-lw') >= 0 && wideRoot.indexOf('var(--uiv-rw') >= 0,
     '宽栏列宽吃 --uiv-lw / --uiv-rw（宽度变量只用于列宽）')
-  ok(media.body.indexOf('[data-ccv-uiv] .uiv-compose{grid-area:compose') >= 0, '宽栏属性栏 grid-area:compose')
-  ok(media.body.indexOf('[data-ccv-uiv] .uiv-layers{grid-area:layers') >= 0, '宽栏图层栏 grid-area:layers')
-  ok(media.body.indexOf('[data-ccv-uiv] .uiv-strip.l{grid-area:layers') >= 0, '宽栏左竖条占图层列')
-  ok(media.body.indexOf('[data-ccv-uiv] .uiv-strip.r{grid-area:compose') >= 0, '宽栏右竖条占属性列')
+  var wideCmp = ruleBody(CSS, '[data-ccv-uiv][data-wide="1"] .uiv-compose{')
+  ok(!!wideCmp && wideCmp.indexOf('grid-area:compose') >= 0, '宽栏属性栏 grid-area:compose')
+  var wideLay = ruleBody(CSS, '[data-ccv-uiv][data-wide="1"] .uiv-layers{')
+  ok(!!wideLay && wideLay.indexOf('grid-area:layers') >= 0, '宽栏图层栏 grid-area:layers')
+  var wideSL = ruleBody(CSS, '[data-ccv-uiv][data-wide="1"] .uiv-strip.l{')
+  ok(!!wideSL && wideSL.indexOf('grid-area:layers') >= 0, '宽栏左竖条占图层列')
+  var wideSR = ruleBody(CSS, '[data-ccv-uiv][data-wide="1"] .uiv-strip.r{')
+  ok(!!wideSR && wideSR.indexOf('grid-area:compose') >= 0, '宽栏右竖条占属性列')
 
-  // JS 与 CSS 的断点必须是同一个数字
-  ok(/var WIDE_MIN = 1000\b/.test(viewSrc), 'JS 侧断点常量 WIDE_MIN = 1000')
+  // JS 侧：阈值常量唯一（CSS 那边已经不写数了，改一处只改这里）
+  ok(/var WIDE_MIN = 1000\b/.test(viewSrc), 'JS 侧阈值常量 WIDE_MIN = 1000（唯一阈值）')
+  eq((viewSrc.match(/1000/g) || []).length, 1, '源码里 1000 只出现一次（阈值唯一，没有第二份数）')
   ok(/clientWidth >= WIDE_MIN/.test(viewSrc), 'isWide() 用 WIDE_MIN 判定（不是另写一个数）')
-  ok(/min-width:1000px/.test(CSS), 'CSS 侧断点 1000px 与 JS 一致')
+  ok(/root\.setAttribute\('data-wide', wide \? '1' : '0'\)/.test(viewSrc),
+    'syncFold 把宽度档位写进 root 的 data-wide')
+  ok(viewSrc.indexOf('ro.observe(el)') >= 0, 'ResizeObserver 观察容器 el（面板拖宽拖窄能重算）')
+  ok(viewSrc.indexOf('ro.observe(stage)') < 0, '不再观察 stage 尺寸（它是布局结果，观察会自我触发）')
+  ok(/if \(ro\) ro\.disconnect\(\)/.test(viewSrc), 'destroy 里 ro.disconnect()（不泄漏）')
 
   var stageRule = ruleBody(CSS, '[data-ccv-uiv] .uiv-stage{')
   ok(!!stageRule && stageRule.indexOf('flex:1 1 auto') >= 0, '窄栏画布占满（stage flex:1 1 auto）')
@@ -351,6 +371,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   var A = mountAt(860)
   var r = A.root
   eq(r.getAttribute('data-ccv-uiv'), '1', '窄栏：根节点就位')
+  eq(r.getAttribute('data-wide'), '0', '窄栏：data-wide=0（CSS 不切三栏 → 左右不会是 14px 竖缝）')
   eq(childClasses(r).join(' | '),
     'uiv-hd | uiv-chips | uiv-layers | uiv-strip l | uiv-stage | uiv-strip r | uiv-compose | uiv-todo',
     '窄栏：8 块顺序与 spec §2 完全一致')
@@ -442,6 +463,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   eq(childClasses(r).join(' | '),
     'uiv-hd | uiv-chips | uiv-layers | uiv-strip l | uiv-stage | uiv-strip r | uiv-compose | uiv-todo',
     '宽栏：8 块顺序不变（宽窄只换排版）')
+  eq(r.getAttribute('data-wide'), '1', '宽栏：data-wide=1（CSS 切三栏）')
   var lay = byClass(r, 'uiv-layers')
   var cmp = byClass(r, 'uiv-compose')
   var strips = allByClass(r, 'uiv-strip')
@@ -509,6 +531,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   eq(strips[0].getAttribute('data-on'), '0', '窄→宽：左竖条不残留')
   eq(strips[1].getAttribute('data-on'), '0', '窄→宽：右竖条不残留')
   eq(cssVar(r, '--uiv-lw'), '200px', '窄→宽：列宽变量重算为 200px')
+  eq(r.getAttribute('data-wide'), '1', '窄→宽：data-wide 跟着翻成 1（CSS 同步切三栏）')
 
   D.host.clientWidth = 860
   win.fire('resize', ev({}))
@@ -518,6 +541,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   eq(strips[1].getAttribute('data-on'), '0', '宽→窄：右竖条也不显示')
   eq(r.getAttribute('data-lfold'), '1', '宽→窄：data-lfold=1')
   eq(r.getAttribute('data-rstrip'), '1', '宽→窄：data-rstrip=1（入口仍在）')
+  eq(r.getAttribute('data-wide'), '0', '宽→窄：data-wide 翻回 0（CSS 回到单列）')
 
   // 同一档位内：手动收起不能被 resize 抹掉
   D.host.clientWidth = 1200
