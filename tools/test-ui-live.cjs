@@ -140,6 +140,13 @@ function findByClass(root, cls) {
   ok(cmp && cmp.getAttribute('data-on') === '1', '点「属性」→ 属性栏出现')
   ok(narrow.root.style.getPropertyValue('--uiv-top') === '80px', '抽屉让开表头（--uiv-top=80px）')
 
+  // ── 版本守卫（2026-11-22）：浏览器里跑的视图代码版本必须可观测 ──
+  ok(win.__ccvUiViewVersion === 'v11-22-rewrite', 'eval 后 window.__ccvUiViewVersion = v11-22-rewrite（实际 ' + win.__ccvUiViewVersion + '）')
+  ok(!!(viewMod.exports && viewMod.exports.VIEW_VERSION), 'ui-view 导出 VIEW_VERSION')
+  const clientBundle = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'client.js'), 'utf8')
+  ok(clientBundle.indexOf('EXPECT_VIEW_VERSION') >= 0, '客户端产物含版本期望常量')
+  ok(clientBundle.indexOf('视图代码版本不符') >= 0, '版本不符时会给用户看得见的提示')
+  ok(clientBundle.indexOf("'v=' + encodeURIComponent") >= 0, '模块请求带 ?v= 版本参数（防中间层缓存）')
   const wide = mountAt(1200)
   ok(wide.root.style.getPropertyValue('--uiv-lw') === '200px', '宽栏左列 200px')
   ok(wide.root.style.getPropertyValue('--uiv-rw') === '280px', '宽栏右列 280px')
