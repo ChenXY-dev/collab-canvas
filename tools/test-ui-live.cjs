@@ -119,7 +119,7 @@ function findByClass(root, cls) {
     return { host: host, v: v, root: host.children[0] }
   }
 
-  const narrow = mountAt(860)
+  const narrow = mountAt(600)   // 760 断点下 600 才是窄栏
   ok(!!narrow.root, '窄栏能 mount（线上代码不抛异常）')
   const bL = findBtn(narrow.root, '图层')
   const bP = findBtn(narrow.root, '属性')
@@ -147,6 +147,14 @@ function findByClass(root, cls) {
   ok(clientBundle.indexOf('EXPECT_VIEW_VERSION') >= 0, '客户端产物含版本期望常量')
   ok(clientBundle.indexOf('视图代码版本不符') >= 0, '版本不符时会给用户看得见的提示')
   ok(clientBundle.indexOf("'v=' + encodeURIComponent") >= 0, '模块请求带 ?v= 版本参数（防中间层缓存）')
+  // 宽栏（860 也属于宽栏）：两栏默认展开；点表头按钮 = 收起
+  const wideDefault = mountAt(860)
+  ok(findByClass(wideDefault.root, 'uiv-layers').getAttribute('data-on') === '1', '宽栏(860)：图层栏默认展开')
+  ok(findByClass(wideDefault.root, 'uiv-compose').getAttribute('data-on') === '1', '宽栏(860)：属性栏默认展开（在右侧）')
+  const bw = findBtn(wideDefault.root, '属性')
+  if (bw) bw.listeners.click.forEach(function (f) { f({ stopPropagation: function () {} }) })
+  ok(findByClass(wideDefault.root, 'uiv-compose').getAttribute('data-on') === '0', '宽栏点「属性」→ 收起')
+
   const wide = mountAt(1200)
   ok(wide.root.style.getPropertyValue('--uiv-lw') === '200px', '宽栏左列 200px')
   ok(wide.root.style.getPropertyValue('--uiv-rw') === '280px', '宽栏右列 280px')

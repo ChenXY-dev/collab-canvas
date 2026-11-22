@@ -324,20 +324,20 @@ function pinInput(compose, key) {
 
 console.log('\n══ UI 话布 · 视图回归（B-03/04/05/06）══')
 
-// ── 1) 窄栏（860）：左栏默认收起，留 14px 竖条 ─────────────────────
+// ── 1) 窄栏（600）：左栏默认收起，留 14px 竖条 ─────────────────────
 ;(function () {
-  var p = panelOf(860)
-  eq(attr(p, 'data-lfold'), '1', 'B-03 860px → data-lfold=1（左栏收起）')
-  eq(cssvar(p, '--uiv-lw'), '14px', 'B-03 860px → --uiv-lw=14px')
-  eq(attr(p, 'data-rfold'), '0', 'B-03 860px → data-rfold=0（右栏本身不算收起）')
-  eq(attr(p, 'data-rstrip'), '1', 'B-03 860px → data-rstrip=1（右侧留 14px 竖条入口）')
+  var p = panelOf(600)
+  eq(attr(p, 'data-lfold'), '1', 'B-03 600px → data-lfold=1（左栏收起）')
+  eq(cssvar(p, '--uiv-lw'), '14px', 'B-03 600px → --uiv-lw=14px')
+  eq(attr(p, 'data-rfold'), '0', 'B-03 600px → data-rfold=0（右栏本身不算收起）')
+  eq(attr(p, 'data-rstrip'), '1', 'B-03 600px → data-rstrip=1（右侧留 14px 竖条入口）')
   var strip = p.root.querySelector('.uiv-strip.l')
   ok(!!strip, 'B-03 窄栏左竖条存在（不是整个消失）')
   ok(!!strip && strip.textContent.indexOf('图层') >= 0, 'B-03 左竖条文字=图层')
   close(p)
 })()
 
-// ── 2) 宽栏（1200）：左栏展开，栏宽 200px；860→1200 的 resize 也要跟上 ──
+// ── 2) 宽栏（1200）：左栏展开，栏宽 200px；600→1200 的 resize 也要跟上 ──
 ;(function () {
   var p = panelOf(1200)
   eq(attr(p, 'data-lfold'), '0', 'B-03 1200px → data-lfold=0（左栏展开）')
@@ -345,12 +345,12 @@ console.log('\n══ UI 话布 · 视图回归（B-03/04/05/06）══')
   eq(cssvar(p, '--uiv-rw'), '280px', 'B-03 1200px → --uiv-rw=280px')
   eq(attr(p, 'data-rstrip'), '0', 'B-03 宽栏 → 右侧不收窄条')
 
-  var q = panelOf(860)
+  var q = panelOf(600)
   q.el.clientWidth = 1200
   win.fire('resize', ev({}))
-  eq(attr(q, 'data-lfold'), '0', 'B-03 window resize 860→1200 → 左栏展开')
-  eq(cssvar(q, '--uiv-lw'), '200px', 'B-03 window resize 860→1200 → --uiv-lw=200px')
-  eq(attr(q, 'data-rstrip'), '0', 'B-03 window resize 860→1200 → data-rstrip=0（窄竖条不残留）')
+  eq(attr(q, 'data-lfold'), '0', 'B-03 window resize 600→1200 → 左栏展开')
+  eq(cssvar(q, '--uiv-lw'), '200px', 'B-03 window resize 600→1200 → --uiv-lw=200px')
+  eq(attr(q, 'data-rstrip'), '0', 'B-03 window resize 600→1200 → data-rstrip=0（窄竖条不残留）')
   close(p)
   close(q)
 })()
@@ -372,9 +372,9 @@ console.log('\n══ UI 话布 · 视图回归（B-03/04/05/06）══')
   eq(cssvar(p, '--uiv-lw'), '14px', 'B-03 同档位 resize → --uiv-lw 仍 14px')
 
   // 跨断点下去再回来：清空手动状态 → 回默认
-  p.el.clientWidth = 860
+  p.el.clientWidth = 600
   win.fire('resize', ev({}))
-  eq(attr(p, 'data-lfold'), '1', 'B-03 降到 860 → 窄栏默认收起')
+  eq(attr(p, 'data-lfold'), '1', 'B-03 降到 600 → 窄栏默认收起')
   p.el.clientWidth = 1200
   win.fire('resize', ev({}))
   eq(attr(p, 'data-lfold'), '0', 'B-03 回到 1200 → 回默认展开（不记忆）')
@@ -396,7 +396,7 @@ console.log('\n══ UI 话布 · 视图回归（B-03/04/05/06）══')
 
 // ── 6) 竖条可访问（B-06'）：role/tabindex/title + Enter/Space ───────
 ;(function () {
-  var p = panelOf(860)
+  var p = panelOf(600)
   var l = p.root.querySelector('.uiv-strip.l')
   var r = p.root.querySelector('.uiv-strip.r')
   eq(l.getAttribute('role'), 'button', 'B-06 左竖条 role=button')
@@ -417,7 +417,7 @@ console.log('\n══ UI 话布 · 视图回归（B-03/04/05/06）══')
 //   窄栏手动展开 → 面板拖到宽栏（不派发 resize）→ 点图层行触发重绘
 //   要求：这一下重绘必须顺手把 lFold/rFold/--uiv-lw/--uiv-rw/data-rstrip 全部重算
 ;(function () {
-  var p = panelOf(860)
+  var p = panelOf(600)
   p.root.querySelector('.uiv-strip.l').fire('click', ev({}))   // 手动展开左栏（窄栏）
   eq(attr(p, 'data-lfold'), '0', 'B-03 窄栏手动展开左栏成功（前置）')
   p.el.clientWidth = 1200                                       // 面板拖宽：只改宽度，不派发事件
@@ -514,7 +514,7 @@ console.log('\n══ UI 话布 · 视图回归（B-03/04/05/06）══')
 // ── 5) B-05：destroy 之后 window 监听必须清零（放最后，看配对）──────
 ;(function () {
   var base = winListeners.length
-  var p = panelOf(860)
+  var p = panelOf(600)
   var added = winListeners.length - base
   ok(added >= 5, 'B-05 mount 注册 window 监听（实际 ' + added + ' 个）')
   var types = winListeners.slice(base).map(function (x) { return x.type })

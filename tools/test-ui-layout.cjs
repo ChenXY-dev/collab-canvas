@@ -131,7 +131,7 @@ doc.getElementById = function (id) {
 var winListeners = []
 var win = {
   document: doc,
-  clientWidth: 860,
+  clientWidth: 600,
   addEventListener: function (t, fn) { winListeners.push({ type: t, fn: fn }) },
   removeEventListener: function (t, fn) {
     for (var i = 0; i < winListeners.length; i++) {
@@ -299,8 +299,8 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   //   现在：JS 按面板宽度写 data-wide，CSS 只认 [data-wide="1"]
   var WIDTH_MEDIA = MEDIA.filter(function (m) { return /min-width|max-width/.test(m.header) })
   eq(WIDTH_MEDIA.length, 0, 'CSS 里不再有 @media 宽度判断（宽栏改由 data-wide 属性驱动；CSS 共 ' + MEDIA.length + ' 段 @media）')
-  ok(CSS.indexOf('min-width:1000px') < 0 && CSS.indexOf('max-width:1000px') < 0,
-    'CSS 里不再出现 1000px 阈值字面值（阈值只在 JS）')
+  ok(CSS.indexOf('min-width:760px') < 0 && CSS.indexOf('max-width:760px') < 0,
+    'CSS 里不再出现 760px 阈值字面值（阈值只在 JS）')
   ok(CSS.indexOf('[data-ccv-uiv]{display:grid') < 0,
     '宽栏栅格没有挂在裸 [data-ccv-uiv] 上（挂上去窄栏也会被拉成三栏 ✗）')
   ok(CSS.indexOf('max-height:0') < 0, '没有用 max-height:0 控制显隐（spec §2 禁止）')
@@ -353,8 +353,8 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   ok(!!wideSR && wideSR.indexOf('grid-area:compose') >= 0, '宽栏右竖条占属性列')
 
   // JS 侧：阈值常量唯一（CSS 那边已经不写数了，改一处只改这里）
-  ok(/var WIDE_MIN = 1000\b/.test(viewSrc), 'JS 侧阈值常量 WIDE_MIN = 1000（唯一阈值）')
-  eq((viewSrc.match(/1000/g) || []).length, 1, '源码里 1000 只出现一次（阈值唯一，没有第二份数）')
+  ok(/var WIDE_MIN = 760\b/.test(viewSrc), 'JS 侧阈值常量 WIDE_MIN = 760（唯一阈值）')
+  eq((viewSrc.match(/760/g) || []).length, 1, '源码里 760 只出现一次（阈值唯一，没有第二份数）')
   ok(/clientWidth >= WIDE_MIN/.test(viewSrc), 'isWide() 用 WIDE_MIN 判定（不是另写一个数）')
   ok(/root\.setAttribute\('data-wide', wide \? '1' : '0'\)/.test(viewSrc),
     'syncFold 把宽度档位写进 root 的 data-wide')
@@ -366,9 +366,9 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   ok(!!stageRule && stageRule.indexOf('flex:1 1 auto') >= 0, '窄栏画布占满（stage flex:1 1 auto）')
 })()
 
-// ── 1) 窄栏 860 · 无选中（spec §1 第一行）────────────────────────
+// ── 1) 窄栏 600 · 无选中（spec §1 第一行）────────────────────────
 ;(function () {
-  var A = mountAt(860)
+  var A = mountAt(600)
   var r = A.root
   eq(r.getAttribute('data-ccv-uiv'), '1', '窄栏：根节点就位')
   eq(r.getAttribute('data-wide'), '0', '窄栏：data-wide=0（CSS 不切三栏 → 左右不会是 14px 竖缝）')
@@ -429,9 +429,9 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   ok(!threw, '窄栏 destroy 不抛错')
 })()
 
-// ── 2) 窄栏 860 · 有选中（spec §1 第二行）─────────────────────────
+// ── 2) 窄栏 600 · 有选中（spec §1 第二行）─────────────────────────
 ;(function () {
-  var Bm = mountAt(860)
+  var Bm = mountAt(600)
   var r = Bm.root
   var lay = byClass(r, 'uiv-layers')
   var cmp = byClass(r, 'uiv-compose')
@@ -516,9 +516,9 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   ok(!threw, '宽栏 destroy 不抛错')
 })()
 
-// ── 4) 断点（spec §3）：跨 1000px 清手动折叠；同档位保留 ────────────
+// ── 4) 断点（spec §3）：跨 760px 清手动折叠；同档位保留 ────────────
 ;(function () {
-  var D = mountAt(860)
+  var D = mountAt(600)
   var r = D.root
   var lay = byClass(r, 'uiv-layers')
   var cmp = byClass(r, 'uiv-compose')
@@ -533,7 +533,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   eq(cssVar(r, '--uiv-lw'), '200px', '窄→宽：列宽变量重算为 200px')
   eq(r.getAttribute('data-wide'), '1', '窄→宽：data-wide 跟着翻成 1（CSS 同步切三栏）')
 
-  D.host.clientWidth = 860
+  D.host.clientWidth = 600
   win.fire('resize', ev({}))
   eq(lay.getAttribute('data-on'), '0', '宽→窄：图层抽屉回默认收起')
   eq(cmp.getAttribute('data-on'), '0', '宽→窄：属性栏不占位（没选中）')
@@ -553,7 +553,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   eq(r.getAttribute('data-lfold'), '1', '同档位 resize：手动收起保留')
   eq(cssVar(r, '--uiv-lw'), '14px', '同档位 resize：左列仍 14px')
   // 跨档位下去再回来：清手动状态 → 回默认展开
-  D.host.clientWidth = 860
+  D.host.clientWidth = 600
   win.fire('resize', ev({}))
   D.host.clientWidth = 1200
   win.fire('resize', ev({}))
@@ -563,7 +563,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   // 宽栏两栏都手动收起 → 跨到窄栏：两条竖条都不能冒出来
   click(foldBtnIn(r, lay))
   click(foldBtnIn(r, byClass(r, 'uiv-compose')))
-  D.host.clientWidth = 960
+  D.host.clientWidth = 600
   win.fire('resize', ev({}))
   eq(strips[0].getAttribute('data-on'), '0', '跨到窄栏：左竖条不显示')
   eq(strips[1].getAttribute('data-on'), '0', '跨到窄栏：右竖条不显示')
@@ -580,7 +580,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
 //   ① 入口是表头直接子元素 ② 不在图层栏/属性栏/竖条里 ③ 用有 flex:0 0 auto 的类
 //   ④ 窄栏列宽变量为 0 时照样点得开 ⑤ 宽栏收起两栏后照样点得开
 ;(function () {
-  ;[[860, '窄栏'], [1200, '宽栏']].forEach(function (pair) {
+  ;[[600, '窄栏'], [1200, '宽栏']].forEach(function (pair) {
     var M = mountAt(pair[0])
     var r = M.root
     var hb = allByClass(r, 'uiv-hbtn')
@@ -594,7 +594,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
     }), pair[1] + '：入口不在抽屉/属性栏/竖条内（不会随它们显隐消失）')
     ok(hb.every(function (b) { return classOf(b) === 'uiv-hbtn' }),
       pair[1] + '：入口用 .uiv-hbtn（就是 flex:0 0 auto 的那条规则）')
-    if (pair[0] >= 1000) {
+    if (pair[0] >= 760) {
       click(foldBtnIn(r, byClass(r, 'uiv-layers')))
       click(foldBtnIn(r, byClass(r, 'uiv-compose')))
       eq(byClass(r, 'uiv-layers').getAttribute('data-on'), '0', pair[1] + '：先收起图层（前置）')
