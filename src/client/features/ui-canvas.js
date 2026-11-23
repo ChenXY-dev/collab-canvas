@@ -35,6 +35,19 @@
     //    · 项目内文档的 path 一律带 "项目/" 前缀（两个 概述.md 同名，ui-view 只认 d.path）
     //    · /save 与 /backups 必须带 project（不带 = 写到根目录 / 列出根目录的备份）
     //  行数/行为的回归：tools/test-ui-proj-ui.cjs（①~⑥）+ tools/test-ui-save.cjs（旧行为）。
+    //
+    //  ★ 2026-11-23 「重命名文档」★
+    //  主人：「我想把这几个改名，没有改名功能」→ chips 上补一个悬停出现的「✎」：
+    //  点 ✎ → chip 就地变输入框（预填当前名，不含 .md）→ Enter 提交 / Esc 取消 / 失焦提交。
+    //  宿主接口 POST /api/canvas/ui/rename { from, to }（from/to 都是文档 path，项目内带前缀）。
+    //  三个**不显眼但会坏**的点（都有 tools/test-ui-rename-ui.cjs 的行为断言）：
+    //    · 当前打开的就是这篇 → 改名后不许跳走：先换 ctl.current.docs 里的 path 再刷新列表，
+    //      loadList 因此在新 path 上 refresh（不然 planSelection 找不到 → 重挂 → 回第一篇 ✗）
+    //    · 队列里有这篇没落盘的改动 → 先 flush 再改名（否则旧队列会把旧文件名重新写出来 ✗）
+    //    · 外部探测表（rev 基线）里旧 path 要换成新 path（不然新文件的基线丢了，外部改动发现不了）
+    //  为什么是"往 ui-view 的 chips 上挂件"：chips 由 lib/ui/ui-view.js 画（本组铁律不许改它），
+    //  所以 ✎ / 输入框都是我们在 .uiv-chip 旁边增删自己的节点，ui-view 重建 chips 时用
+    //  MutationObserver 自动补挂 —— 见 ccvUiMakeRenameChips。
     // ══════════════════════════════════════════════════════════════════
 
     // ── 文档版本表（2026-11-20 第 2 批存盘改造）──
@@ -311,6 +324,113 @@
       return { create: create }
     }
 
+    // ══════════════════════════════════════════════════════════════════
+    //  「重命名文档」（2026-11-23）
+    //    宿主契约：POST /api/canvas/ui/rename { from, to }
+    //      200 { ok:true, from, to, path, rev }；404 文档不存在；409 同名已存在；400 非法名/跨项目
+    //    from / to 都是**文档 path**（项目内带 "项目/" 前缀）——与保存、备份、外部探测同一个 key。
+    //    客户端先校验一次（任务书 3）：空 / 路径分隔符 / Windows 非法字符 / 首尾点。
+    //      宿主一定也会拒，但来回一趟要 1 秒、输入框早已失焦 → 就地提示更快也更好懂。
+    //    ⚠️ 名字里的 `.` 只挡**开头/结尾**：`方案 v1.2` 是合法文件名（Windows 也允许中间点），
+    //       一律禁点只会把人逼回"改名失败但不知道为什么"（以 `.` 开头是隐藏文件，必须挡）。
+    //    行为回归：tools/test-ui-rename-ui.cjs（①~⑧）。
+    // ══════════════════════════════════════════════════════════════════
+    var UI_RENAME_BAD_CHARS = '/\\:*?"<>|'
+    function ccvUiRenameValidate(input) {
+      var name = String(input == null ? '' : input).trim()
+      if (!name) return { ok: false, error: '名字不能为空' }
+      // 用户把 .md 一起打进来也认（不重复补后缀）
+      if (/\.md$/i.test(name)) name = name.replace(/\.md$/i, '').trim()
+      if (!name) return { ok: false, error: '名字不能只有 .md 后缀' }
+      if (name === '.' || name === '..') return { ok: false, error: '名字不能是「.」或「..」' }
+      for (var i = 0; i < name.length; i++) {
+        var ch = name.charAt(i)
+        if (UI_RENAME_BAD_CHARS.indexOf(ch) >= 0) {
+          return { ok: false, error: '名字里不能有 ' + ch + '（/ \\ : * ? " < > | 都不行）' }
+        }
+        if (ch.charCodeAt(0) < 32) return { ok: false, error: '名字里不能有控制字符' }
+      }
+      if (name.charAt(0) === '.') return { ok: false, error: '名字不能以 . 开头' }
+      if (name.charAt(name.length - 1) === '.') return { ok: false, error: '名字不能以 . 结尾' }
+      if (name.length > 120) return { ok: false, error: '名字太长了（最多 120 个字符）' }
+      return { ok: true, name: name, file: name + '.md', error: '' }
+    }
+    // from path + 用户输入 → 宿主 body
+    //   to 必须与 from 同目录（宿主：跨项目移动一律 400）→ 项目前缀原样带过去
+    function ccvUiRenamePlan(fromPath, input) {
+      var from = String(fromPath == null ? '' : fromPath)
+      if (!from) return { ok: false, error: '不知道要改哪一篇（先刷新列表再试）' }
+      var v = ccvUiRenameValidate(input)
+      if (v.ok !== true) return v
+      var parts = ccvUiSplitDocPath(from)
+      var to = ccvUiDocPath(parts.project, v.file)
+      if (to === from) return { ok: false, error: '新名字和现在一样', same: true }
+      return {
+        ok: true, from: from, to: to, project: parts.project,
+        name: v.file, base: v.name, error: '',
+      }
+    }
+    // 重命名动作（依赖注入 → 测试不碰网络即可驱动）
+    //   o.post(from, to) → Promise<{ status, json }>
+    //   o.flush(from)    → Promise<{ idle:true } | { blocked:true, error }>：先落盘再改名（任务书 5）
+    function ccvUiMakeRenameActions(o) {
+      o = o || {}
+      function finish(done, r) {
+        try { if (typeof done === 'function') done(r.ok ? null : r, r) } catch (_) {}
+        return r
+      }
+      function errText(status, res) {
+        var raw = (res && res.error) ? String(res.error) : ''
+        // 400/404/409 是**用户能理解/能改**的问题（名字不合法 / 文档没了 / 重名）→ 原样显示宿主中文
+        if (status === 400 || status === 404 || status === 409) {
+          if (raw) return raw
+          if (status === 404) return '这篇文档已经不在磁盘上了（可能被删掉/改名），先刷新列表'
+          if (status === 409) return '同名文档已存在，换一个名字'
+          return '这个名字不能用（含 / \\ : * ? " < > | 或以 . 开头/结尾）'
+        }
+        return ccvUiFriendlyError(raw || ('改名失败（HTTP ' + status + '）'))
+      }
+      function rename(fromPath, input, done) {
+        var plan = ccvUiRenamePlan(fromPath, input)
+        if (plan.ok !== true) return Promise.resolve(finish(done, plan))
+        if (typeof o.post !== 'function') {
+          return Promise.resolve(finish(done, { ok: false, status: 0, error: '没有重命名的通道' }))
+        }
+        return Promise.resolve().then(function () {
+          // 先把这篇没落盘的改动写完：改名后队列仍按旧 path 发 → 会把旧文件重新写出来 ✗
+          return (typeof o.flush === 'function') ? o.flush(plan.from) : null
+        }).then(function (f) {
+          if (f && f.blocked) {
+            return finish(done, {
+              ok: false, status: 0,
+              error: f.error || '这篇文章还有改动没存住，先重试保存再改名',
+            })
+          }
+          return Promise.resolve(o.post(plan.from, plan.to)).then(function (out) {
+            var res = (out && out.json) || {}
+            var status = (out && out.status) || 0
+            if (status >= 200 && status < 300 && res.ok !== false) {
+              // 宿主回的 to/path/rev 才是准的；旧宿主没回全就退回客户端算出来的
+              return finish(done, {
+                ok: true, status: status,
+                from: String(res.from || plan.from),
+                to: String(res.to || plan.to),
+                path: String(res.path || res.to || plan.to),
+                rev: (res.rev == null ? null : res.rev),
+              })
+            }
+            return finish(done, { ok: false, status: status, error: errText(status, res) })
+          }, function (e) {
+            // 断网：别把"改动还没存到磁盘"贴到改名这件事上（那是保存的文案）
+            var s = ccvUiFriendlyError(e)
+            if (s.indexOf('改动还没存到磁盘') >= 0) s = '网络断了，改名没成功（恢复后再试一次）'
+            return finish(done, { ok: false, status: 0, error: s })
+          })
+        })
+      }
+      return { rename: rename, validate: ccvUiRenameValidate, plan: ccvUiRenamePlan }
+    }
+
     // ── 保存队列（P0-2）────────────────────────────────────────────
     //  为什么必须串行：宿主按 baseRev 判冲突，而 baseRev 只有"上一次保存的响应回来"才有新值。
     //  旧代码每次改动立刻 POST → 第二次带着**旧** rev 发出 → 宿主判 409，而那个"外部版本"
@@ -338,6 +458,8 @@
       var lastError = ''
       var written = []          // 本端写进磁盘的 md（最多 8 份）→ 识别"自己造成的 409"
       var stats = { posts: 0, merges: 0, conflicts: 0, retries: 0, failures: 0 }
+      // whenIdle() 的等待者：重命名前"先 flush 再改名"靠它等"真的落盘了"（任务书 5）
+      var idleWaiters = []
 
       function getRev(name) {
         try {
@@ -391,7 +513,18 @@
           },
         }
       }
-      function emit() { try { if (o.onState) o.onState(state()) } catch (_) {} }
+      // 队列空 = 没有待发（inflight 也算"没完"）；failed 不算：它已经失败了，不会再自己发
+      function idleNow() { return !inflight && !order.length }
+      function settleIdle() {
+        if (!idleNow()) return
+        var ws = idleWaiters
+        idleWaiters = []
+        for (var i = 0; i < ws.length; i++) { try { ws[i](null) } catch (_) {} }
+      }
+      function emit() {
+        try { if (o.onState) o.onState(state()) } catch (_) {}
+        settleIdle()
+      }
       function clearTimer() {
         if (timer != null) {
           try { clrT(timer) } catch (_) {}
@@ -487,6 +620,65 @@
         clearTimer()
         if (!inflight) pump()
         else emit()
+      }
+      // 这篇有没有尚未落盘的改动（重命名前决定到底要不要先 flush）
+      function pendingFor(name) {
+        name = String(name || '')
+        if (!name) return false
+        if (inflight && inflight.name === name) return true
+        return !!entries[name]
+      }
+      // 等到"队列里所有改动都发完"（含正在飞的那一个）。超时 → { idle:false }，
+      //   调用方据此**不改名**（宁可让用户等一下，也不要在改动没落盘时改掉文件名 ✗）
+      function whenIdle(ms) {
+        if (idleNow()) return Promise.resolve({ idle: true })
+        return new Promise(function (resolve) {
+          var done = false
+          var timerId = null
+          function fin(v) {
+            if (done) return
+            done = true
+            if (timerId != null) { try { clrT(timerId) } catch (_) {} }
+            resolve(v)
+          }
+          idleWaiters.push(function () { fin({ idle: true }) })
+          var wait = (ms == null) ? (UI_SAVE_TIMEOUT_MS + 1000) : Number(ms)
+          if (isFinite(wait) && wait > 0) {
+            timerId = setT(function () { timerId = null; fin({ idle: false }) }, wait)
+          }
+        })
+      }
+      // 改名成功后把队列里的旧路径换成新路径：
+      //   否则「重试」或下一次编辑会把改动写回**旧文件名** → 旧文件被重新创建出来 ✗
+      function rekey(from, to) {
+        from = String(from || '')
+        to = String(to || '')
+        if (!from || !to || from === to) return false
+        var moved = false
+        if (inflight && inflight.name === from) { inflight.name = to; moved = true }
+        if (entries[from]) {
+          var e = entries[from]
+          delete entries[from]
+          e.name = to
+          if (entries[to]) {
+            // 极端时序：新名字上居然已有待发改动 → 合并（内容取最新，改动数相加，别丢 done）
+            var prev = entries[to]
+            prev.md = e.md
+            prev.changes += (e.changes || 1)
+            prev.waiters = (prev.waiters || []).concat(e.waiters || [])
+            order = order.filter(function (x) { return x !== from })
+          } else {
+            entries[to] = e
+            order = order.map(function (x) { return x === from ? to : x })
+          }
+          moved = true
+        } else if (order.indexOf(from) >= 0) {
+          order = order.map(function (x) { return x === from ? to : x })
+          moved = true
+        }
+        if (failed && failed.name === from) { failed.name = to; moved = true }
+        if (moved) emit()
+        return moved
       }
       // 外部调用：ui-view 每次改动都调它（path, md, done）。done 在**真正落盘之后**才回调，
       //   所以 ui-view 的"保存中…"会一直挂到结果出来 —— 这正是我们要的（不再假成功）。
@@ -593,6 +785,7 @@
       return {
         push: push, flushNow: flushNow, retry: retry, drop: drop, dropAll: dropAll,
         markSaved: markSaved, failedEntry: failedEntry, state: state, dispose: dispose,
+        pendingFor: pendingFor, whenIdle: whenIdle, rekey: rekey,
       }
     }
 
@@ -699,14 +892,307 @@
           timer = null
         }
       }
+      // 重命名后把基线从旧 path 搬到新 path（任务书 5）
+      //   不搬的后果：旧 key 消失（不报，正常）+ 新 key 首次出现（也算"新文档"，不报）
+      //   —— 看着没事，但基线丢了：新文件之后被外部改一次，就再也发现不了（或误报一次）
+      function rename(from, to, rev) {
+        from = String(from || '')
+        to = String(to || '')
+        if (!from || !to || from === to) return false
+        var has = (from in known)
+        var base = has ? known[from] : null
+        if (rev != null && rev !== '') base = String(rev)
+        if (!has && base == null) return false
+        known[to] = base
+        if (has) delete known[from]
+        return true
+      }
       return {
-        note: note, seed: seed, check: check, start: start, stop: stop,
+        note: note, seed: seed, check: check, start: start, stop: stop, rename: rename,
         intervalMs: intervalMs,
         known: function () {
           var c = {}
           for (var k in known) c[k] = known[k]
           return c
         },
+      }
+    }
+
+    // ══════════════════════════════════════════════════════════════════
+    //  chips 上的改名入口（2026-11-23）
+    //    为什么是"往 ui-view 的 DOM 上挂附件"而不是直接改渲染：
+    //      chips 由 lib/ui/ui-view.js 画（本组铁律：一行都不改它），它也没有 onRename 之类的口子
+    //      → 只能在 .uiv-chip 上挂一个 ✎。挂件只增删**我们自己的**节点，绝不动 chip 的文本/属性。
+    //    ui-view 每次 renderAll 都会 chips.innerHTML='' 重建（点文档、改字段都会重建）→
+    //      用 MutationObserver 盯着宿主：一变就补挂（幂等：已挂过的不再挂，不会自己触发自己）。
+    //    编辑中：chip 隐藏、原位插输入框（预填当前名，不带 .md）；
+    //      Enter 提交 / Esc 取消 / 失焦提交（值没变 = 取消，不发请求）。
+    //    失败：收起输入框、chip 恢复原名 + 就地红字（宿主 400/409/404 原文）。
+    //    为什么输入框是 chip 的**兄弟节点**：<button> 里嵌 <input> 是非法 HTML，
+    //      而且点输入框会冒泡到 chip 的 click → 悄悄切到别的文档 ✗
+    // ══════════════════════════════════════════════════════════════════
+    function ccvUiMakeRenameChips(o) {
+      o = o || {}
+      var host = o.host || null
+      var docsNow = (typeof o.docs === 'function') ? o.docs : function () { return o.docs || [] }
+      var createEl = o.createElement || function (tag) { return document.createElement(tag) }
+      var setT = o.setTimeout || function (fn, ms) { return setTimeout(fn, ms) }
+      var editing = null        // { chip, input, err, busy, display }：同一时刻只开一个
+      var mo = null
+      var started = false
+      var queued = false
+
+      function chipsNow() {
+        var out = []
+        try {
+          if (!host || typeof host.querySelectorAll !== 'function') return out
+          var list = host.querySelectorAll('.uiv-chip') || []
+          for (var i = 0; i < list.length; i++) if (list[i]) out.push(list[i])
+        } catch (_) {}
+        return out
+      }
+      function chipIndex(chip) {
+        var chips = chipsNow()
+        for (var i = 0; i < chips.length; i++) if (chips[i] === chip) return i
+        return -1
+      }
+      function docAt(i) { var list = docsNow() || []; return list[i] || null }
+      function docForChip(chip) {
+        var i = chipIndex(chip)
+        return i < 0 ? null : docAt(i)
+      }
+      // chip 上显示的当前名字（去目录、去 .md）
+      function baseName(doc) {
+        var s = String((doc && (doc.name || doc.path || doc.id)) || '')
+        var i = s.lastIndexOf('/')
+        if (i >= 0) s = s.slice(i + 1)
+        return s.replace(/\.md$/i, '')
+      }
+      function detach(el) {
+        try { if (el && el.parentNode) el.parentNode.removeChild(el) } catch (_) {}
+      }
+      function makeBtn() {
+        var b = createEl('span')
+        try {
+          b.setAttribute('data-ccv-ui-rename', '1')
+          b.setAttribute('role', 'button')
+          b.setAttribute('title', '重命名这篇文档（Enter 确认 / Esc 取消）')
+        } catch (_) {}
+        b.textContent = '✎'
+        // 默认藏起来：鼠标移到 chip 上才出现（任务书 1）
+        try {
+          b.style.cssText = 'opacity:0;margin-left:5px;padding:0 2px;font-size:11px;line-height:1;cursor:pointer;'
+        } catch (_) {}
+        return b
+      }
+      function attach(chip) {
+        try {
+          if (chip.getAttribute && chip.getAttribute('data-ccv-ui-rename-deco') === '1') return false
+        } catch (_) {}
+        var btn = makeBtn()
+        try { if (chip.setAttribute) chip.setAttribute('data-ccv-ui-rename-deco', '1') } catch (_) {}
+        function show() { try { btn.style.opacity = '1' } catch (_) {} }
+        function hide() {
+          try {
+            if (editing && editing.chip === chip) return
+            btn.style.opacity = '0'
+          } catch (_) {}
+        }
+        try {
+          if (chip.addEventListener) {
+            chip.addEventListener('mouseenter', show)
+            chip.addEventListener('mouseleave', hide)
+            chip.addEventListener('focusin', show)
+          }
+        } catch (_) {}
+        try {
+          if (btn.addEventListener) {
+            // 点 ✎ 不能顺带"切换文档"：chip 自己的 click 会换篇 → 必须挡住冒泡
+            btn.addEventListener('mousedown', function (e) {
+              try { if (e && e.stopPropagation) e.stopPropagation() } catch (_) {}
+            })
+            btn.addEventListener('click', function (e) {
+              try { if (e && e.preventDefault) e.preventDefault() } catch (_) {}
+              try { if (e && e.stopPropagation) e.stopPropagation() } catch (_) {}
+              startEdit(chip)
+            })
+          }
+        } catch (_) {}
+        try { if (chip.appendChild) chip.appendChild(btn) } catch (_) {}
+        return true
+      }
+      function decorate() {
+        var chips = chipsNow()
+        for (var i = 0; i < chips.length; i++) {
+          // 老测试/异常 DOM 里 chip 可能只是个鸭子类型对象 → 挂不上就算了，不许整块面板炸掉
+          try { attach(chips[i]) } catch (_) {}
+        }
+        return chips.length
+      }
+      function setErr(msg) {
+        try { if (editing && editing.err) editing.err.textContent = msg ? String(msg) : '' } catch (_) {}
+      }
+      function cancel() {
+        var e = editing
+        editing = null
+        if (!e) return false
+        detach(e.input)
+        detach(e.err)
+        try { if (e.chip) e.chip.style.display = e.display } catch (_) {}
+        return true
+      }
+      // 宿主拒绝（409/400/404）：**收起输入框、chip 恢复原名**，红字留在原地（任务书 2）
+      //   为什么不把输入框留着让人改：宿主说的是"这个名字别人占了"，名字本身要重新想，
+      //   留着输入框反而挡住 chips；红字 + toast 一样能说清楚（再点一次 ✎ 就能重试）。
+      function failEditing(msg) {
+        var e = editing
+        editing = null
+        if (!e) return false
+        detach(e.input)
+        try { if (e.chip) e.chip.style.display = e.display } catch (_) {}
+        try { if (e.err) e.err.textContent = msg ? String(msg) : '改名失败' } catch (_) {}
+        // err 节点留着（就地红字）；ui-view 下一次重建 chips 时自然清掉
+        return true
+      }
+      function changed(raw, base) {
+        return String(raw == null ? '' : raw).trim() !== String(base == null ? '' : base)
+      }
+      function startEdit(chip) {
+        try { if (editing) cancel() } catch (_) {}
+        var idx = chipIndex(chip)
+        if (idx < 0) return false
+        var doc = docAt(idx)
+        var parent = chip.parentNode
+        if (!doc || !parent || typeof parent.insertBefore !== 'function') return false
+        // 上一轮失败留下的红字先清掉（同一行里不该堆两条）
+        try {
+          var stale = (typeof parent.querySelectorAll === 'function')
+            ? (parent.querySelectorAll('[data-ccv-ui-rename-err]') || []) : []
+          for (var si = 0; si < stale.length; si++) detach(stale[si])
+        } catch (_) {}
+        var input = createEl('input')
+        try {
+          input.setAttribute('type', 'text')
+          input.setAttribute('data-ccv-ui-rename-input', '1')
+          input.setAttribute('title', '新名字（不含 .md）· Enter 确认 / Esc 取消')
+        } catch (_) {}
+        input.value = baseName(doc)
+        try {
+          input.style.cssText = 'flex:0 0 auto;width:132px;height:24px;padding:0 6px;border-radius:6px;'
+            + 'border:1px solid rgba(127,127,127,.55);background:transparent;color:inherit;'
+            + 'font:12px/1 system-ui,sans-serif;'
+        } catch (_) {}
+        var err = createEl('span')
+        try { err.setAttribute('data-ccv-ui-rename-err', '1') } catch (_) {}
+        try {
+          err.style.cssText = 'flex:0 0 auto;max-width:240px;color:#b91c1c;'
+            + 'font:11px/1.4 system-ui,sans-serif;'
+        } catch (_) {}
+        var display = ''
+        try { display = String(chip.style.display == null ? '' : chip.style.display) } catch (_) {}
+        editing = { chip: chip, input: input, err: err, busy: false, display: display }
+        try { parent.insertBefore(input, chip) } catch (_) {}
+        try { parent.insertBefore(err, chip) } catch (_) {}
+        try { chip.style.display = 'none' } catch (_) {}
+        try {
+          input.addEventListener('keydown', function (e) {
+            var k = e && e.key
+            if (k === 'Enter') {
+              try { if (e.preventDefault) e.preventDefault() } catch (_) {}
+              try { if (e.stopPropagation) e.stopPropagation() } catch (_) {}
+              submit()
+            } else if (k === 'Escape') {
+              try { if (e.preventDefault) e.preventDefault() } catch (_) {}
+              try { if (e.stopPropagation) e.stopPropagation() } catch (_) {}
+              cancel()
+            }
+          })
+          input.addEventListener('blur', function () {
+            if (!editing || editing.input !== input || editing.busy) return
+            // 值没变 = 只是点开又点走 → 不发请求（任务书 1）
+            if (!changed(input.value, baseName(docForChip(chip)))) { cancel(); return }
+            submit()
+          })
+        } catch (_) {}
+        try { if (input.focus) input.focus() } catch (_) {}
+        try { if (input.select) input.select() } catch (_) {}
+        return true
+      }
+      function submit() {
+        var e = editing
+        if (!e || e.busy) return Promise.resolve(null)
+        var raw = String(e.input.value == null ? '' : e.input.value)
+        if (!changed(raw, baseName(docForChip(e.chip)))) {
+          cancel()
+          return Promise.resolve({ ok: false, cancelled: true })
+        }
+        // 客户端先挡一次：非法名不发请求（任务书 3）
+        var v = (typeof o.validate === 'function') ? o.validate(raw) : { ok: true }
+        if (v && v.ok !== true) {
+          setErr((v && v.error) || '这个名字不能用')
+          return Promise.resolve({ ok: false, error: (v && v.error) || '这个名字不能用' })
+        }
+        var idx = chipIndex(e.chip)
+        if (idx < 0) { cancel(); return Promise.resolve({ ok: false, error: '这篇文档已经不在列表里了' }) }
+        e.busy = true
+        setErr('')
+        return Promise.resolve(
+          (typeof o.onSubmit === 'function') ? o.onSubmit(idx, raw) : null
+        ).then(function (r) {
+          if (!editing || editing !== e) return r        // 期间列表已重建 → 挂件已收干净
+          if (r && r.ok === true) { cancel(); return r }
+          // 失败：chip 恢复原名 + 就地红字显示宿主原文（409/400/404 由 actions 原样透出）
+          e.busy = false
+          failEditing((r && r.error) || '改名失败')
+          return r
+        }, function (err) {
+          if (!editing || editing !== e) return null
+          e.busy = false
+          failEditing(ccvUiFriendlyError(err))
+          return null
+        })
+      }
+      // ui-view 重建 chips 会把输入框一起冲掉 → 发现 chip 已不在树上就收状态（不留孤儿输入框）
+      function sync() {
+        if (editing) {
+          var chips = chipsNow()
+          var alive = false
+          for (var i = 0; i < chips.length; i++) if (chips[i] === editing.chip) { alive = true; break }
+          if (!alive) cancel()
+        }
+        return decorate()
+      }
+      function start() {
+        started = true
+        decorate()
+        try {
+          var MO = o.MutationObserver || ((typeof window !== 'undefined') ? window.MutationObserver : null)
+          if (MO && host) {
+            mo = new MO(function () {
+              if (queued) return
+              queued = true
+              // MutationObserver 回调里立刻改 DOM 会再触发自己 → 排到下一个任务（仍是一次批处理）
+              setT(function () {
+                queued = false
+                if (started) sync()
+              }, 0)
+            })
+            mo.observe(host, { childList: true, subtree: true })
+          }
+        } catch (_) { mo = null }
+        return true
+      }
+      function stop() {
+        started = false
+        try { if (mo && mo.disconnect) mo.disconnect() } catch (_) {}
+        mo = null
+        cancel()
+      }
+      return {
+        start: start, stop: stop, decorate: decorate, sync: sync,
+        startEdit: startEdit, submit: submit, cancel: cancel,
+        editingIndex: function () { return editing ? chipIndex(editing.chip) : -1 },
+        chips: chipsNow,
       }
     }
 
@@ -907,7 +1393,7 @@
       //   ⚠️ view 不进 state：DOM 句柄进 state 只会带来无意义的 re-render ✗
       var ctl = React.useRef({
         docs: [], allDocs: [], view: null,
-        q: null, guard: null, watcher: null,
+        q: null, guard: null, watcher: null, chips: null,
         alive: true, toastTimer: null, reload: null, remount: null,
         // 「项目」：当前项目选择 / 宿主清单 / 视图宿主节点 / 新建项目后要打开的文档
         project: UI_PROJECT_ALL, projects: [], hostEl: null, pendingOpenPath: '',
@@ -1155,6 +1641,103 @@
             return loadD ? loadD() : null
           }).then(function () {}, function (e) {
             showToast('新项目的文档列表没拉到：' + ccvUiFriendlyError(e))
+          })
+        })
+      }
+
+      // ── 重命名（2026-11-23）：chips 悬停 ✎ → 就地输入 → POST /api/canvas/ui/rename ──
+      //   三条硬要求（任务书 2/5），每条都对应一个"错了会静默坏"的点：
+      //     ① 当前打开的就是这篇 → 改名后**不许跳走**：先把 ctl.current.docs 里的 path 换掉，
+      //        再刷新列表 —— loadList 从 chips 读选中索引、从 docs 读 path，planSelection 就会
+      //        在新 path 上 refresh（不重挂，撤销栈/滚动都还在，也不回第一篇）
+      //     ② 队列里有这篇没落盘的改动 → 先 flush 再 rename（否则队列随后会把旧文件重新写出来 ✗）
+      //     ③ 外部探测表把旧 path 换成新 path（不换 = 新文件基线丢了，之后的外部改动发现不了）
+      function postRename(from, to) {
+        return ccvUiFetchTimeout('/api/canvas/ui/rename', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          // 中文 / 空格 / emoji 一律走 JSON body（只有 query 才该 encodeURIComponent）
+          body: JSON.stringify({ from: from, to: to }),
+          cache: 'no-store',
+        }, 15000).then(function (r) {
+          // 404/409/400 也是 JSON → 先解出来再判，别把状态码直接贴给用户
+          return r.json().catch(function () { return null }).then(function (res) {
+            return { status: r.status, json: res || {} }
+          })
+        })
+      }
+      // 先把这篇没落盘的改动写完再改名（任务书 5）
+      function flushForRename(path) {
+        var q = ctl.current.q
+        if (!q || typeof q.whenIdle !== 'function') return Promise.resolve({ idle: true })
+        if (typeof q.pendingFor === 'function' && !q.pendingFor(path)) return Promise.resolve({ idle: true })
+        q.flushNow()
+        return q.whenIdle(UI_SAVE_TIMEOUT_MS + 2000).then(function (r) {
+          if (r && r.idle === false) {
+            return { blocked: true, error: '这篇文章还有改动在保存，等它存完（或点「重试」）再改名' }
+          }
+          return { idle: true }
+        })
+      }
+      // 改名成功后把本地状态一起搬过去
+      //   ⚠️ 必须在 loadList **之前**：loadList 从 ctl.current.docs 读"当前是哪篇"，
+      //      还是旧 path 就找不到 → 重挂 → 跳回第一篇 ✗
+      function applyRenameLocal(from, to, rev) {
+        var swap = function (d) {
+          if (!d) return d
+          var p = String(d.path || d.id || '')
+          if (p !== from) return d
+          var parts = ccvUiSplitDocPath(to)
+          // 「全部项目」模式下标题带「项目名 · 」前缀（ccvUiProjectDocs 加的）→ 改名时保留
+          var pref = ''
+          var oldTitle = String(d.title || '')
+          var at = oldTitle.indexOf(' · ')
+          if (at >= 0) pref = oldTitle.slice(0, at + 3)
+          return Object.assign({}, d, {
+            id: to,
+            path: to,
+            name: parts.name,
+            project: parts.project,
+            title: pref + parts.name.replace(/\.md$/i, ''),
+            rev: (rev == null || rev === '') ? d.rev : rev,
+          })
+        }
+        ctl.current.docs = (ctl.current.docs || []).map(swap)
+        ctl.current.allDocs = (ctl.current.allDocs || []).map(swap)
+        // 版本表：旧 key 作废，新 key 用宿主回的新 rev（下一次保存就带它，不会拿旧基线撞 409）
+        try { delete docRev[from] } catch (_) {}
+        if (rev != null && rev !== '') docRev[to] = rev
+        try { if (ctl.current.watcher) ctl.current.watcher.rename(from, to, rev) } catch (_) {}
+        // 队列里若还留着旧路径的条目（flush 失败/极端时序）→ 换成新路径，别让它把旧文件写回来
+        try { if (ctl.current.q && ctl.current.q.rekey) ctl.current.q.rekey(from, to) } catch (_) {}
+      }
+      function renameAt(idx, rawName) {
+        var list = ctl.current.docs || []
+        var doc = list[idx]
+        var from = String((doc && (doc.path || doc.id)) || '')
+        var actions = ccvUiMakeRenameActions({ post: postRename, flush: flushForRename })
+        return actions.rename(from, rawName).then(function (r) {
+          if (!r || r.ok !== true) {
+            if (r && r.error) showToast('改名失败：' + r.error)
+            return r
+          }
+          var to = String(r.to || r.path || '')
+          applyRenameLocal(String(r.from || from), to, r.rev)
+          ccvLog('[ui话布] 已改名 ' + from + ' → ' + to + '（rev ' + r.rev + '）')
+          showToast('已改名为「' + (to.split('/').pop() || to) + '」')
+          // 刷新列表：宿主的 to/path 才是准的（别人也可能同时动了磁盘）
+          var reload = ctl.current.reload
+          return Promise.resolve(reload ? reload() : null).then(function () {
+            return r
+          }, function (e) {
+            // 列表没拉回来也不能让 chips 停在旧名字：用本地已替换过 path 的列表重画一次
+            try {
+              if (ctl.current.view && ctl.current.view.refresh) {
+                ctl.current.view.refresh((ctl.current.docs || []).slice())
+              }
+            } catch (_) {}
+            showToast('改名成功，但列表没刷新：' + ccvUiFriendlyError(e))
+            return r
           })
         })
       }
@@ -1449,6 +2032,19 @@
         ctl.current.q = q
         ctl.current.guard = guard
         ctl.current.watcher = watcher
+        // ④ chips 上的改名入口（2026-11-23）：悬停 ✎ → 就地输入 → POST /api/canvas/ui/rename
+        //   挂在宿主 DOM 上（ui-view 的画法一行不动），ui-view 每回重建 chips 时自动补挂
+        var chips = ccvUiMakeRenameChips({
+          host: host,
+          docs: function () { return ctl.current.docs },
+          validate: ccvUiRenameValidate,
+          onSubmit: function (idx, name) { return renameAt(idx, name) },
+          setTimeout: function (fn, ms) { return window.setTimeout(fn, ms) },
+          clearTimeout: function (id) { try { window.clearTimeout(id) } catch (_) {} },
+          MutationObserver: window.MutationObserver,
+        })
+        ctl.current.chips = chips
+        chips.start()
 
         // 装视图（首次 mount / 版本校验）
         function makeView(list) {
@@ -1463,6 +2059,8 @@
           view = window.__ccvUiView.mount(host, { docs: (list || []).slice(), onSave: onSave })
           ctl.current.view = view
           ctl.current.docs = (list || []).slice()
+          // 刚挂出来的 chips 补挂改名入口（✎）
+          try { if (ctl.current.chips) ctl.current.chips.decorate() } catch (_) {}
           return view
         }
         function remountView(list) {
@@ -1496,7 +2094,12 @@
           ctl.current.docs = plan.docs
           if (plan.mode === 'remount') { remountView(plan.docs); return }
           if (view && typeof view.refresh === 'function') {
-            try { view.refresh(plan.docs); return } catch (e) {
+            try {
+              view.refresh(plan.docs)
+              // refresh 会重建 chips → 重新补挂 ✎
+              try { if (ctl.current.chips) ctl.current.chips.decorate() } catch (_) {}
+              return
+            } catch (e) {
               ccvLog('[ui话布] 视图 refresh 失败，退回重挂：' + (e && e.message))
             }
           }
@@ -1582,6 +2185,7 @@
           try { q.dispose() } catch (_) {}
           try { guard.off() } catch (_) {}
           try { watcher.stop() } catch (_) {}
+          try { if (ctl.current.chips) ctl.current.chips.stop() } catch (_) {}
           try { if (ctl.current.toastTimer) clearTimeout(ctl.current.toastTimer) } catch (_) {}
           try { if (view && view.destroy) view.destroy() } catch (_) {}
         }
