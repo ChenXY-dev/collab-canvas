@@ -547,9 +547,9 @@ async function group1() {
   if (!opts || opts.length !== 6) return
   ok('①第一项是「全部项目」且默认选中（currentProject === ""）',
     opts[0].value === '' && opts[0].label === '全部项目' && opts[0].selected === true)
-  ok('①每个项目显示 title + 文档数',
-    opts[1].label === '默认项目（2 篇）' && opts[2].label === 'proj-a（2 篇）' &&
-    opts[3].label === 'proj-b（1 篇）' && opts[4].label === 'proj-c（0 篇）',
+  ok('①每个项目只显示名字（不显示篇数，避免与 chips 对不上）',
+    opts[1].label === '未分组' && opts[2].label === 'proj-a' &&
+    opts[3].label === 'proj-b' && opts[4].label === 'proj-c',
     JSON.stringify(opts.map(function (o) { return o.label })))
   ok('①最后一项是「＋ 新建项目…」',
     opts[5].value === ':new' && opts[5].label === '＋ 新建项目…', JSON.stringify(opts[5]))
@@ -783,8 +783,8 @@ async function group3() {
   ok('③成功后自动切到新项目（下拉值 = proj-new）',
     !!sel && sel.props.value === 'proj-new', sel && sel.props.value)
   const optTexts = sel ? nodesOf(sel, function (n) { return n && n.type === 'option' }).map(textOf) : []
-  ok('③下拉里出现新项目且篇数已刷新（proj-new（2 篇））',
-    optTexts.indexOf('proj-new（2 篇）') >= 0, JSON.stringify(optTexts))
+  ok('③下拉里出现新项目（proj-new，不带篇数）',
+    optTexts.indexOf('proj-new') >= 0, JSON.stringify(optTexts))
 
   const last = env.lastMount()
   ok('③自动打开它的「概述」：重挂后第一篇 = proj-new/概述.md',
