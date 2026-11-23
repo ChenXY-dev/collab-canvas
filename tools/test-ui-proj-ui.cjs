@@ -613,10 +613,10 @@ async function group2() {
   }
   const allView = A.projectDocs(normalized, '', PROJECTS)
   ok('②「全部项目」时 chips 含所有项目的文档（4 篇）', allView.length === 4, '实际 ' + allView.length)
-  ok('②全部模式标签带项目前缀（两篇同名文档分得清）',
-    allView.some(function (d) { return d.title === 'proj-a · 概述' }) &&
-    allView.some(function (d) { return d.title === '默认项目 · d1' }),
-    JSON.stringify(allView.map(function (d) { return d.title })))
+  // 2026-11-23 主人指出：每篇都顶默认项目前缀，看着像每篇各自是一个项目 → 只有真实项目才加前缀
+  const titles = allView.map(function (d) { return String(d.title || '') })
+  ok(titles.some(function (x) { return x.indexOf('proj-a · ') === 0 }), '真实项目（proj-a）的文档带项目前缀')
+  ok(!titles.some(function (x) { return x.indexOf('未分组 · ') === 0 }), '未分组的文档不再加前缀（不会看着像每篇一个项目）')
   const onlyA = A.projectDocs(normalized, 'proj-a', PROJECTS)
   ok('②选中 proj-a 只留该项目 2 篇', onlyA.length === 2 &&
     onlyA[0].path === 'proj-a/概述.md' && onlyA[1].path === 'proj-a/需求.md',

@@ -102,9 +102,9 @@
     //       而 ui-view 只认 d.path（onSave(path, …)）→ 不带前缀就会写错文件 / 备份串项目 ✗
     // ══════════════════════════════════════════════════════════════════
     var UI_PROJECT_ALL = ''            // '' = 全部项目（任务书口径：currentProject === '' 即全部）
-    var UI_PROJECT_ROOT = ':default'   // 「默认项目」（根目录）的内部值：真实项目名不许含 : → 撞不上
+    var UI_PROJECT_ROOT = ':default'   // 「未分组」（根目录）的内部值：真实项目名不许含 : → 撞不上
     var UI_PROJECT_NEW = ':new'        // 下拉里的「＋ 新建项目…」（同样不可能是真实项目名）
-    var UI_PROJECT_DEFAULT_TITLE = '默认项目'
+    var UI_PROJECT_DEFAULT_TITLE = '未分组'
     var UI_PROJECT_OVERVIEW = '概述.md'
 
     // 当前选择值 → 请求里的 project 参数（'' = 根目录 / 默认项目）
@@ -125,7 +125,7 @@
       if (i <= 0) return { project: '', name: s }
       return { project: s.slice(0, i), name: s.slice(i + 1) }
     }
-    // 项目显示名：默认项目叫「默认项目」；其余用 /projects 给的 title（= 目录名）
+    // 项目显示名：根目录那组叫「未分组」；其余用 /projects 给的 title（= 目录名）
     function ccvUiProjectTitle(name, projects) {
       var n = String(name == null ? '' : name)
       if (!n) return UI_PROJECT_DEFAULT_TITLE
@@ -178,7 +178,9 @@
         var proj = String(d.project == null ? '' : d.project)
         if (!all && proj !== want) return
         var title = String(d.title || d.name || '')
-        if (all) title = ccvUiProjectTitle(proj, projects) + ' · ' + title
+        // 只有真实项目才加前缀；默认项目（根目录）的文档标题原样 —— 否则每篇都顶着
+        // 「默认项目 ·」看起来像"每篇文档各自是一个项目" ✗（主人 2026-11-23 指出）
+        if (all && proj) title = ccvUiProjectTitle(proj, projects) + ' · ' + title
         out.push(Object.assign({}, d, { title: title }))
       })
       return out
