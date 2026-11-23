@@ -3,6 +3,7 @@ try {
   const webServer = ctx.get('webServer')
   if (webServer) {
     initUiHttp(ctx, webServer)
+    initUiProjectHttp(ctx, webServer)
     initUiModules(ctx, webServer)
     console.log('[collab-canvas] ui-canvas ready, routes = /api/canvas/ui*')
   } else {

@@ -9,12 +9,34 @@ function initUiHttp(ctx, webServer) {
   //                用途：客户端区分两种空态（"还没有任何文档" vs "这篇没有块"，见 P0-4）
   //     ?meta=1  → 不返回 md 正文，只回 name/title/rev/hasUi
   //                用途：外部改动探测每 8 秒拉一次（P1-6），不该拖着整篇正文跑
+  //
+  //   2026-11-23 「项目」（目录即项目）再**纯新增**一个查询参数 ?project=：
+  //     不传          → 与旧版完全一致（根目录 .md，默认只回含 ui 块的）
+  //     ?project=      → 空串 = 默认项目（同样是根目录；请求体与不传逐字节相同）
+  //     ?project=xxx   → xxx 目录下**一层**的 .md
+  //     每篇新增 project 字段（'' = 默认项目，其余 = 目录名）；name 仍是文件名，
+  //     旧客户端只多看到一个不认识的字段，行为不变 ✓
+  //     名字先过 uiProjectNameError 再拼路径 —— 路径穿越一律 400 ✓
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/docs', handler: async (req, res) => {
     try {
       const url = new URL(req.url, 'http://x')
       const withAll = url.searchParams.get('all') === '1'
       const metaOnly = url.searchParams.get('meta') === '1'
-      const dir = docsDir()
+      const projectParam = url.searchParams.get('project')
+      let project = ''
+      let dir = docsDir()
+      // 不传 project → **一个新增函数都不调用**，直接走旧代码路径（"行为不变"的硬保证 ✓）
+      if (projectParam !== null) {
+        project = projectParam
+        // 空串合法 = 默认项目；非空必须是合法项目名
+        if (project !== '') {
+          const bad = uiProjectNameError(project)
+          if (bad) { httpError(res, 400, { ok: false, error: bad }); return }
+          // 目录不存在 → 空列表（列表以 /projects 为准；这里不报错，避免并发建/删项目时界面闪错）
+          if (!uiProjectDirExists(docsDir(), project)) { httpJson(res, { ok: true, docs: [] }); return }
+        }
+        dir = uiProjectDir(docsDir(), project)
+      }
       const names = nodefs.readdirSync(dir).filter((n) => /\.md$/i.test(n))
       const out = []
       for (const name of names) {
@@ -30,6 +52,8 @@ function initUiHttp(ctx, webServer) {
             hasUi,
           }
           if (!metaOnly) item.md = md
+          // project（2026-11-23）：新增字段放在对象**末尾** → 去掉它之后与旧版响应逐字节相同 ✓
+          item.project = project
           out.push(item)
         } catch (_) {}
       }
@@ -47,6 +71,10 @@ function initUiHttp(ctx, webServer) {
   //     · baseRev 缺省/空串 → 旧客户端，照旧允许写（向后兼容 ✓）
   //     · baseRev 给了但与磁盘现内容不符 → 409 + 当前内容一并回传，谁也别默默覆盖
   //     · 成功 → { ok:true, name, bytes, rev }（rev 供下次 baseRev 用）
+  //   2026-11-23 「目录即项目」：body 再加一个**可选**的 project 字段（不传 = 根目录，老行为不变）
+  //     { name, md, baseRev?, project? }   project = '' 或项目目录名（同样先校验再拼路径）
+  //     为什么必须加：项目里的 概述.md 与根目录的 概述.md 同名；不带 project 就会把项目文档
+  //     静默写到根目录（= 写错文件还不报错 ✗）→ 冲突检测/备份/原子写全部照旧，只是目录不同
   //   覆盖顺序：算指纹 → 校验冲突 → 备份旧内容 → tmp+fsync+rename 原子替换。
   //   全程同步 fs 调用（中间没有 await）→ 并发两次保存不会交错。
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/save', handler: async (req, res) => {
@@ -59,7 +87,13 @@ function initUiHttp(ctx, webServer) {
         httpError(res, 400, { ok: false, error: '文件名不合法（须为 xxx.md 且不含路径）' }); return
       }
       if (md === null) { httpError(res, 400, { ok: false, error: '缺 md 字段' }); return }
-      const full = path.join(docsDir(), name)
+      const project = (body && body.project != null) ? String(body.project) : ''
+      if (project !== '') {
+        const bad = uiProjectNameError(project)
+        if (bad) { httpError(res, 400, { ok: false, error: bad }); return }
+        if (!uiProjectDirExists(docsDir(), project)) { httpError(res, 404, { ok: false, error: '项目不存在' }); return }
+      }
+      const full = path.join(docsDir(), project, name)
       // ① 读磁盘现内容（冲突比对 + 备份都要它）。读失败就**放弃保存**：
       //    读不到 = 既没法判冲突也没法备份 → 盲写就是覆盖别人的东西
       let oldText = null
@@ -84,7 +118,7 @@ function initUiHttp(ctx, webServer) {
       if (oldText !== null) uiSaveBackup(full, oldText)
       // ④ 原子替换
       uiSaveWriteAtomic(full, md)
-      httpJson(res, { ok: true, name: name, bytes: md.length, rev: uiSaveRev(md) })
+      httpJson(res, { ok: true, name: name, project: project, bytes: md.length, rev: uiSaveRev(md) })
     } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
   }}))
   // UI 话布 · 备份列表（2026-11-22 · 给"后悔药"开一个界面入口）
@@ -96,6 +130,7 @@ function initUiHttp(ctx, webServer) {
   //   备份一份当前内容）→ 恢复本身也是可撤回的，不新增丢数据的可能。
   //     GET /api/canvas/ui/backups             → 所有文档的备份
   //     GET /api/canvas/ui/backups?name=x.md   → 只看这一篇
+  //     GET /api/canvas/ui/backups?project=xxx → 看某个项目目录里的备份（2026-11-23 新增，可空 = 根目录）
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/backups', handler: async (req, res) => {
     try {
       if (req.method && req.method !== 'GET') { httpError(res, 405, { ok: false, error: '只收 GET' }); return }
@@ -104,7 +139,14 @@ function initUiHttp(ctx, webServer) {
       if (want && (!/\.md$/i.test(want) || /[\\/]/.test(want))) {
         httpError(res, 400, { ok: false, error: '文件名不合法（须为 xxx.md 且不含路径）' }); return
       }
-      const dir = path.join(docsDir(), UI_BACKUP_DIR)
+      const projectParam = url.searchParams.get('project')
+      const project = projectParam === null ? '' : projectParam
+      if (project !== '') {
+        const bad = uiProjectNameError(project)
+        if (bad) { httpError(res, 400, { ok: false, error: bad }); return }
+        if (!uiProjectDirExists(docsDir(), project)) { httpError(res, 404, { ok: false, error: '项目不存在' }); return }
+      }
+      const dir = path.join(docsDir(), project, UI_BACKUP_DIR)
       let files = []
       try { files = nodefs.readdirSync(dir) } catch (_) { files = [] }
       const re = /^(.+\.md)\.(\d{8})T(\d{9})(?:-(\d+))?\.bak$/i
