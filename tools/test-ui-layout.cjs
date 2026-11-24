@@ -339,8 +339,8 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   var wideRoot = ruleBody(CSS, '[data-ccv-uiv][data-wide="1"]{')
   ok(!!wideRoot && wideRoot.indexOf('display:grid') >= 0,
     '宽栏根规则挂在 [data-ccv-uiv][data-wide="1"] 上（display:grid）')
-  ok(!!wideRoot && wideRoot.indexOf('grid-template-areas:"hd hd hd" "chips chips chips" "layers stage compose" "todo todo todo"') >= 0,
-    '宽栏栅格区域 = 图层列 | 画布 | 属性列（第 3 列）')
+  ok(!!wideRoot && wideRoot.indexOf('grid-template-areas:"hd hd hd" "layers stage compose" "todo todo todo"') >= 0,
+    '宽栏栅格区域 = 图层列 | 画布 | 属性列（第 3 列；2026-11-24 文档 chip 行已删除）')
   ok(!!wideRoot && wideRoot.indexOf('var(--uiv-lw') >= 0 && wideRoot.indexOf('var(--uiv-rw') >= 0,
     '宽栏列宽吃 --uiv-lw / --uiv-rw（宽度变量只用于列宽）')
   var wideCmp = ruleBody(CSS, '[data-ccv-uiv][data-wide="1"] .uiv-compose{')
@@ -373,8 +373,8 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   eq(r.getAttribute('data-ccv-uiv'), '1', '窄栏：根节点就位')
   eq(r.getAttribute('data-wide'), '0', '窄栏：data-wide=0（CSS 不切三栏 → 左右不会是 14px 竖缝）')
   eq(childClasses(r).join(' | '),
-    'uiv-hd | uiv-chips | uiv-layers | uiv-strip l | uiv-stage | uiv-strip r | uiv-compose | uiv-todo',
-    '窄栏：8 块顺序与 spec §2 完全一致')
+    'uiv-hd | uiv-layers | uiv-strip l | uiv-stage | uiv-strip r | uiv-compose | uiv-todo',
+    '窄栏：7 块顺序（文档 chip 行已删除，其余顺序不变）')
 
   var hds = allByClass(r, 'uiv-hbtn')
   eq(hds.length, 3, '窄栏：表头入口按钮齐全（图层/属性/＋页面）')
@@ -462,8 +462,8 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
   var C = mountAt(1200)
   var r = C.root
   eq(childClasses(r).join(' | '),
-    'uiv-hd | uiv-chips | uiv-layers | uiv-strip l | uiv-stage | uiv-strip r | uiv-compose | uiv-todo',
-    '宽栏：8 块顺序不变（宽窄只换排版）')
+    'uiv-hd | uiv-layers | uiv-strip l | uiv-stage | uiv-strip r | uiv-compose | uiv-todo',
+    '宽栏：7 块顺序不变（宽窄只换排版；文档 chip 行已删除）')
   eq(r.getAttribute('data-wide'), '1', '宽栏：data-wide=1（CSS 切三栏）')
   var lay = byClass(r, 'uiv-layers')
   var cmp = byClass(r, 'uiv-compose')

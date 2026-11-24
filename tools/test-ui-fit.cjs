@@ -350,17 +350,19 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;font:13px/1.
     }
 
     // ══ 8) 导出 / JSON 无屏时给可见提示（不是只 console）══
-    var chips = h2.querySelectorAll('.uiv-chip')
-    if (chips.length > 1) chips[chips.length - 1].click()
-    await wait(120)
+    //   2026-11-24：文档 chip 行已删除（一个项目里的所有文档平铺在同一张画布），
+    //   不能再靠"点 chip 切到空文档" → 语义等价的做法：把视图的文档列表刷新成「只有空文档」。
+    v2.refresh([docs2[1]])
+    await wait(180)
+    var cardCount8 = h2.querySelectorAll('.uiv-card').length
+    check('刷新成「只有空文档」后画布 0 张卡（合并视图跟着文档列表走）', cardCount8 === 0, cardCount8)
     var stageTxt = String(h2.querySelector('.uiv-stage').textContent).slice(-160)
-    var chipSel = h2.querySelector('.uiv-chip[aria-selected="true"]')
     var expBtn = btnIn(h2.querySelector('.uiv-hd'), '导出')
     if (expBtn) expBtn.click()
     await wait(80)
     var note = h2.querySelector('[data-uiv-notice]')
     check('无可导出屏点「导出」→ 画布上出现可见提示', !!note && /没有可导出/.test(String(note.textContent)),
-      (note ? note.textContent : '无提示') + '；选中文档=' + (chipSel && chipSel.textContent) + '；舞台=' + stageTxt)
+      (note ? note.textContent : '无提示') + '；卡片=' + cardCount8 + '；舞台=' + stageTxt)
     var ack = note && note.querySelector('button')
     if (ack) ack.click()
     var jsonBtn = btnIn(h2.querySelector('.uiv-hd'), 'JSON')

@@ -138,7 +138,7 @@ function findByClass(root, cls) {
   if (bP) bP.listeners.click.forEach(function (f) { f({ stopPropagation: function () {} }) })
   const cmp = findByClass(narrow.root, 'uiv-compose')
   ok(cmp && cmp.getAttribute('data-on') === '1', '点「属性」→ 属性栏出现')
-  ok(narrow.root.style.getPropertyValue('--uiv-top') === '80px', '抽屉让开表头（--uiv-top=80px）')
+  ok(narrow.root.style.getPropertyValue('--uiv-top') === '40px', '抽屉让开表头（--uiv-top=40px，文档行已删除）')
 
   // ── 版本守卫（2026-11-22）：浏览器里跑的视图代码版本必须可观测 ──
   ok(win.__ccvUiViewVersion === 'v11-22-rewrite', 'eval 后 window.__ccvUiViewVersion = v11-22-rewrite（实际 ' + win.__ccvUiViewVersion + '）')

@@ -130,8 +130,8 @@ function byClass(root, cls) {
 
 console.log('\n══ UI 话布 · 自用冒烟（窄栏/宽栏/竖条/抽屉）══')
 
-// ── ① 窄栏 860：左栏收起成 14px 竖条；右栏也要有 14px 竖条入口 ──
-var narrow = mountAt(860)
+// ── ① 窄栏 600：左栏收起成 14px 竖条；右栏也要有 14px 竖条入口 ──
+var narrow = mountAt(600)
 var nr = narrow.root
 ok(!!nr, '窄栏能 mount 出根节点')
 eq(nr.getAttribute('data-lfold'), '1', '窄栏：data-lfold=1（左栏收起）')
@@ -186,7 +186,7 @@ function findByClass(root, cls) {
   }
   return null
 }
-var n3 = mountAt(860)
+var n3 = mountAt(600)
 var bL = findBtn(n3.root, '图层')
 var bP = findBtn(n3.root, '属性')
 ok(!!bL, '表头有「图层」按钮（入口）')
@@ -200,7 +200,9 @@ eq(cmp3 && cmp3.getAttribute('data-on'), '1', '点「属性」→ 属性栏打�
 
 
 // ── 6) 复核意见两条（2026-11-22）：抽屉让开表头 + 表头按钮是开关 ──
-eq(n3.root.style.getPropertyValue('--uiv-top'), '80px', '抽屉 top 让开表头（表头+文档条 = 80px）')
+// 2026-11-24：文档 chip 行已删除（多文档平铺，不再单独占一行）→ 抽屉让开的只有表头：
+//   旧期望 = 表头 40 + 文档行 40 = 80px；新期望 = 表头 40 + 文档行 0（已删）= 40px
+eq(n3.root.style.getPropertyValue('--uiv-top'), '40px', '抽屉 top 让开表头（表头 40 + 文档行 0（已删）= 40px）')
 ok(src.indexOf('top:var(--uiv-top,0px)') >= 0, '抽屉 CSS 用 --uiv-top 定位（不再盖住表头）')
 ok(src.indexOf('function toggleLayers()') >= 0 && src.indexOf('function toggleCompose()') >= 0, '入口动作是开关（open/close/toggle）')
 // 再点一次：应关掉（data-on 回 0），而不是只能开
