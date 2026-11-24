@@ -8,6 +8,9 @@
   //   所有外部传入的名字**先校验再拼路径** —— 绝不把用户输入直接 path.join ✗
   const UI_PROJECT_DEFAULT_TITLE = '默认项目'
   const UI_PROJECT_OVERVIEW = '概述.md'
+  // 项目标记文件（2026-11-24）：新建项目时写一个，好让"还没有文档的空项目"也算项目
+  //   —— 主人报过「点了新建，就没了」：当时列表按"有 .md 才算"过滤，空项目直接被藏掉 ✗
+  const UI_PROJECT_MARK = '.ui-project'
   const UI_PROJECT_NAME_MAX = 60
   const UI_PROJECT_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 
@@ -82,7 +85,10 @@
       if (name.charAt(0) === '.') continue
       if (uiProjectNameError(name)) continue
       const st = uiProjectStats(root, name)
-      if (!st.count) continue
+      // 2026-11-24 主人反馈「点了新建，就没了」——空项目也要算项目
+      //   判据：有 .md 或有项目标记；这样 attachments/.ui-save-backup 这类基础目录仍被排除 ✓
+      const hasMark = nodefs.existsSync(path.join(root, name, UI_PROJECT_MARK))
+      if (!st.count && !hasMark) continue
       others.push({ name: name, title: name, count: st.count, hasUi: st.hasUi })
     }
     // 定死顺序：同名/中文都按码元比较，三端结果一致（不依赖文件系统返回顺序）
@@ -160,13 +166,10 @@
           if (e && e.code === 'EEXIST') { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
           throw e
         }
-        try {
-          uiSaveWriteAtomic(path.join(full, UI_PROJECT_OVERVIEW), uiProjectOverview(name))
-        } catch (e) {
-          if (created) { try { nodefs.rmSync(full, { recursive: true, force: true }) } catch (_) {} }
-          throw e
-        }
-        httpJson(res, { ok: true, project: name, doc: name + '/' + UI_PROJECT_OVERVIEW })
+        // 2026-11-24 主人反馈：只点「新建项目」却凭空多出一篇「概述」 ✗
+        //   → 新建项目只建目录 + 一个项目标记，不写任何文档；需要文档请显式创建（客户端「＋ 文档」）
+        try { nodefs.writeFileSync(path.join(full, UI_PROJECT_MARK), '') } catch (_) {}
+        httpJson(res, { ok: true, project: name, doc: null })
       } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
     }}))
   }

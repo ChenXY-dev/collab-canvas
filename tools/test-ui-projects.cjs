@@ -191,8 +191,8 @@ async function main() {
   const list = await invokeRoute(routes, '/api/canvas/ui/projects', '/api/canvas/ui/projects')
   ok(list.status === 200 && list.json && list.json.ok === true, '200 + {ok:true}（HTTP ' + list.status + '）')
   const projects = (list.json && list.json.projects) || []
-  eq(JSON.stringify(projects.map(function (p) { return p.name })), JSON.stringify(['', 'proj-a', 'proj-b']),
-    '默认项目第一，其后按名字排序；attachments/.ui-save-backup/empty-proj 不算项目')
+    eq(JSON.stringify(projects.map(function (p) { return p.name })), JSON.stringify(['', 'proj-a', 'proj-b']),
+    '默认项目第一；attachments/.ui-save-backup 不算项目；无 .md 且无项目标记的空目录也不算')
   const byName = {}
   projects.forEach(function (p) { byName[p.name] = p })
   ok(!!byName[''], '默认项目 name=""')
@@ -216,30 +216,16 @@ async function main() {
   const created = await invokeRoute(routes, '/api/canvas/ui/project', '/api/canvas/ui/project', 'POST', { name: '新项目' })
   ok(created.status === 200 && created.json && created.json.ok === true, '200 + ok（HTTP ' + created.status + '）')
   eq(created.json && created.json.project, '新项目', '响应 project')
-  eq(created.json && created.json.doc, '新项目/概述.md', '响应 doc = 项目/概述.md（相对 canvas-docs）')
+  // 2026-11-24 主人反馈：只点「新建项目」却凭空多出一篇「概述」 ✗ → 现在只建目录，不写任何文档
+  eq(created.json && created.json.doc, null, '响应 doc = null（不再自动生成文档）')
   const newDir = path.join(docsDir, '新项目')
   ok(fs.existsSync(newDir) && fs.statSync(newDir).isDirectory(), '目录已创建')
-  const overview = fs.existsSync(path.join(newDir, '概述.md')) ? fs.readFileSync(path.join(newDir, '概述.md'), 'utf8') : ''
-  ok(overview.indexOf('```ui') >= 0, '概述.md 含 ```ui 块')
-  ok(overview.indexOf('把需求写在这里，再让 AI 生成 ui 块') >= 0, '概述.md 带「把需求写在这里，再让 AI 生成 ui 块」')
-  const blocks = UI.scanUiBlocks(overview)
-  eq(blocks.length, 1, 'scanUiBlocks 解析出 1 块')
-  eq(blocks.unclosed && blocks.unclosed.length, 0, '没有未闭合块')
-  eq(blocks[0] && blocks[0].error, '', '块能 parseSpec 通过（error 为空）')
-  eq(blocks[0] && blocks[0].screen, 'overview', '示例屏 screen=overview')
-  const parsed = blocks.length ? UI.parseSpec(blocks[0].json) : { ok: false }
-  ok(parsed.ok === true, 'parseSpec 通过')
-  const rendered = parsed.ok ? UI.renderScreen(parsed.spec) : { ok: false, html: '' }
-  ok(rendered.ok === true, 'renderScreen 能渲染')
-  ok(!!rendered.html && rendered.html.indexOf('让 AI 生成界面') >= 0, '示例屏含按钮「让 AI 生成界面」')
-  ok(!!rendered.html && rendered.html.indexOf('先手改这份概述') >= 0, '示例屏含第二个按钮')
-  ok(!!rendered.html && rendered.html.indexOf('把需求写在这里，再让 AI 生成 ui 块。') >= 0, '示例屏含说明文字')
+  eq(fs.readdirSync(newDir).filter(function (f) { return /\.md$/i.test(f) }).length, 0, '项目目录里没有任何 .md')
   const listAfterCreate = await invokeRoute(routes, '/api/canvas/ui/projects', '/api/canvas/ui/projects')
   const np = ((listAfterCreate.json && listAfterCreate.json.projects) || []).filter(function (p) { return p.name === '新项目' })[0]
-  ok(!!np && np.count === 1 && np.hasUi === true, '新项目出现在列表里（count=1, hasUi=true）')
+  ok(!!np && np.count === 0 && np.hasUi === false, '新项目出现在列表里（count=0, hasUi=false）')
   const newDocs = await invokeRoute(routes, '/api/canvas/ui/docs', '/api/canvas/ui/docs?project=' + encodeURIComponent('新项目'))
-  const ndRow = (newDocs.json && newDocs.json.docs && newDocs.json.docs[0]) || null
-  ok(!!ndRow && ndRow.name === '概述.md' && ndRow.project === '新项目', '新项目文档可读（name=概述.md, project=新项目）')
+  eq(((newDocs.json && newDocs.json.docs) || []).length, 0, '新项目文档列表为空')
 
   // ── ③ 校验：重名 / 非法名 ─────────────────────────────────────
   section('③ 校验')
