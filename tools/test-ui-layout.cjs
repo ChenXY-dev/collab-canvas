@@ -377,8 +377,9 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
     '窄栏：8 块顺序与 spec §2 完全一致')
 
   var hds = allByClass(r, 'uiv-hbtn')
-  eq(hds.length, 2, '窄栏：表头恰好两个入口按钮')
-  eq(hds.map(function (b) { return b.textContent.trim() }).join('/'), '图层/属性', '入口按钮文案 = 图层/属性')
+  eq(hds.length, 3, '窄栏：表头入口按钮齐全（图层/属性/＋页面）')
+  ok(hds.map(function (b) { return b.textContent.trim() }).indexOf('图层') >= 0 &&
+    hds.map(function (b) { return b.textContent.trim() }).indexOf('属性') >= 0, '入口按钮里含「图层」「属性」（新增的「＋ 页面」不算入口）')
   var hdEl = byClass(r, 'uiv-hd')
   ok(!!hdEl && hds.every(function (b) { return b.parentNode === hdEl }), '两个入口都是表头的直接子元素')
   ok(hdEl.children.indexOf(hds[0]) < hdEl.children.indexOf(hds[1]), '表头顺序：图层按钮在属性按钮之前')
@@ -584,7 +585,7 @@ console.log('\n══ UI 话布 · 布局层专项回归（docs/UI-LAYOUT-SPEC.m
     var M = mountAt(pair[0])
     var r = M.root
     var hb = allByClass(r, 'uiv-hbtn')
-    eq(hb.length, 2, pair[1] + '：表头入口按钮始终存在（2 个）')
+    eq(hb.length, 3, pair[1] + '：表头入口按钮始终存在（3 个）')
     ok(hb.every(function (b) { return b.parentNode === byClass(r, 'uiv-hd') }),
       pair[1] + '：入口在表头内（不在图层栏/属性栏里）')
     ok(hb.every(function (b) {
