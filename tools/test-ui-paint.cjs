@@ -520,9 +520,10 @@ console.log('\n══ UI 话布 · 重绘上下文专项回归（P1-2/P1-1/P1-5�
   eq(stage(p).children[0], bar, '错误条是画布第一块（表头下方，默认视图就能看见）')
   var txt = String(bar.textContent)
   ok(txt.indexOf('第 1 个 ui 块') >= 0, '坏 JSON：文案含「第 1 个 ui 块」（实际 ' + txt + '）')
-  ok(txt.indexOf('文档第 3 行') >= 0, '坏 JSON：文案含「文档第 3 行」')
+  ok(txt.indexOf('第 3 行') >= 0, '坏 JSON：文案含「第 3 行」（不再出现"文档"字样）')
+ok(txt.indexOf('文档') < 0, '错误条不再出现"文档"字样（界面只有项目/页面两层）')
   ok(txt.indexOf('未闭合') >= 0, '未闭合块：被 scanUiBlocks.unclosed 接上了（实际 ' + txt + '）')
-  ok(txt.indexOf('文档第 7 行') >= 0, '未闭合块：文案含「文档第 7 行」')
+  ok(txt.indexOf('第 7 行') >= 0, '未闭合块：文案含「第 7 行」')
   var src = fs.readFileSync(path.join(WS, 'lib', 'ui', 'ui-view.js'), 'utf8')
   ok(src.indexOf('.uiv-errbar{position:sticky') >= 0, '错误条 CSS 用 position:sticky 置顶')
 
@@ -530,7 +531,7 @@ console.log('\n══ UI 话布 · 重绘上下文专项回归（P1-2/P1-1/P1-5�
   ok(rows.length >= 2, '错误条每个坏块一行（实际 ' + rows.length + ' 行）')
   var jump = null
   for (var i = 0; i < rows.length; i++) {
-    if (String(rows[i].textContent).indexOf('文档第 7 行') >= 0) {
+    if (String(rows[i].textContent).indexOf('第 7 行') >= 0) {
       jump = anyButtonIn(rows[i], '跳到该处')
     }
   }
