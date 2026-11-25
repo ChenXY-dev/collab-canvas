@@ -1,0 +1,1078 @@
+  // ── UI 话布 v2 · 宿主数据层（2026-11-25）────────────────────────────────
+  //   规范唯一真源：docs/UI-V2-DATA.md
+  //   存储：<workspace>/ui-projects/<项目名>/
+  //           project.json                 项目元数据 + 页面顺序 order
+  //           pages/<pageId>.json          一页一个文件（整页 JSON）
+  //           .backup/<pageId>.<ts>.json   每次写盘前的旧版本（保留最近 5 份）
+  //
+  //   为什么单独挂 /api/canvas/ui/v2：v1（md 版）的 /projects、/project 还在跑，
+  //   而 dsh-host-webserver 对重复 exact 路由直接 throw —— v2 单独一棵树，新老并存，
+  //   v1 的代码与语义一个字节都不动 ✓
+  //
+  //   写盘三件套（与 v1 /save 同源，直接复用 10-save.js 的函数，不另写一套）：
+  //     · rev      = uiSaveRev(文件文本)      —— 两端同算法；客户端拿它当 baseRev
+  //     · 原子写   = uiSaveWriteAtomic        —— 同目录 tmp + fsync + rename
+  //     · 覆盖备份 = .backup/<id>.<ts>.json   —— 写前复制旧内容，只留最近 5 份
+  //   ⚠️ 校验**前置**：字段/类型/规模/路径任一不合法 → 400 {ok,error,path}，不落半截数据。
+  //
+  //   解耦：只用 00-bind.js 给出的 k.paths.uiProjectsDir 与 k.http，不碰文档侧任何状态 ✓
+
+  const UI_STORE_BASE = '/api/canvas/ui/v2'
+  const UI_STORE_VERSION = 2
+  const UI_STORE_BACKUP_DIR = '.backup'
+  const UI_STORE_BACKUP_KEEP = 5
+  const UI_STORE_DEFAULT_SIZE = [400, 900]
+  const UI_STORE_PLATFORMS = ['web', 'ios', 'android']
+  const UI_STORE_PAPERS = ['light', 'dark']
+  const UI_STORE_MAX_NODES = 2000
+  const UI_STORE_MAX_DEPTH = 20
+  const UI_STORE_NAME_MAX = 80
+  const UI_STORE_PAGE_ID_RE = /^p-[0-9a-z]{4,16}$/
+  const UI_STORE_PROJECT_ID_RE = /^[A-Za-z0-9_\-\u3400-\u9FFF]{1,64}$/
+  const UI_STORE_NODE_ID_RE = /^[A-Za-z0-9_\-\u3400-\u9FFF]{1,64}$/
+  const UI_STORE_SIZES_MIN = 8
+  const UI_STORE_SIZES_MAX = 4000
+
+  // 控件类型（与 lib/ui/ui-canvas.js 同源）
+  const UI_STORE_TYPES = {
+    col: 1, row: 1, card: 1, list: 1,
+    text: 1, button: 1, input: 1, image: 1, icon: 1,
+    divider: 1, switch: 1, badge: 1, avatar: 1,
+  }
+  // 通用字段（契约 §3：任何控件都可以有）
+  const UI_STORE_UNIVERSAL = { id: 1, hidden: 1, pin: 1, on: 1 }
+  // 每个控件**真正读**的字段（逐条与 lib/ui/ui-canvas.js 的 FIELDS_BY_TYPE 一致；
+  //   tools/test-ui-v2-store.cjs 会深比较两份表，哪天一边加了字段另一边没加 → 测试红）
+  const UI_STORE_FIELDS_BY_TYPE = {
+    col: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, flex: 1 },
+    row: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, flex: 1 },
+    card: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, flex: 1 },
+    list: { items: 1, template: 1, times: 1, gap: 1 },
+    text: { text: 1, role: 1, size: 1, weight: 1, color: 1, align: 1 },
+    button: { text: 1, variant: 1, full: 1, disabled: 1 },
+    input: { label: 1, hint: 1, value: 1, secure: 1, multiline: 1 },
+    image: { src: 1, ratio: 1, alt: 1 },
+    icon: { name: 1, size: 1, color: 1 },
+    divider: { inset: 1 },
+    switch: { label: 1, on: 1 },
+    badge: { text: 1, size: 1 },
+    avatar: { src: 1, alt: 1, text: 1, size: 1 },
+  }
+  // 字段 → 值类型（每个白名单字段都必须在这里有一行；漏了会被校验器点名）
+  const UI_STORE_FIELD_KIND = {
+    id: 'id', hidden: 'boolean', pin: 'pin', on: 'on',
+    gap: 'number', pad: 'number', align: 'string', justify: 'string',
+    wrap: 'boolean', bg: 'string', radius: 'number', flex: 'number',
+    items: 'items', template: 'node', times: 'number',
+    text: 'string', role: 'role', size: 'number', weight: 'number', color: 'string',
+    variant: 'variant', full: 'boolean', disabled: 'boolean',
+    label: 'string', hint: 'string', value: 'string', secure: 'boolean', multiline: 'boolean',
+    src: 'string', ratio: 'number', alt: 'string',
+    name: 'icon',
+    inset: 'number',
+  }
+  // 枚举值（与渲染器 / v1 setProp 同一套，避免"写得进去、渲染不认"）
+  const UI_STORE_ROLES = { h1: 1, h2: 1, h3: 1, title: 1, subtitle: 1, body: 1, caption: 1, hint: 1 }
+  const UI_STORE_VARIANTS = ['primary', 'ghost', 'danger']
+  const UI_STORE_ICONS = ['user', 'mail', 'lock', 'search', 'plus', 'check', 'close',
+    'arrow-left', 'arrow-right', 'home', 'list', 'settings', 'bell',
+    'heart', 'star', 'more', 'edit', 'trash', 'download', 'image']
+  const UI_STORE_PIN_KEYS = ['left', 'right', 'top', 'bottom', 'cx', 'cy', 'w', 'h']
+
+  // ── 小工具 ────────────────────────────────────────────────────────────
+  function uiStorePad(n, w) { return String(n).padStart(w || 2, '0') }
+  function uiStoreNow() {
+    const d = new Date()
+    const off = -d.getTimezoneOffset()
+    const sign = off >= 0 ? '+' : '-'
+    const abs = Math.abs(off)
+    return '' + d.getFullYear() + '-' + uiStorePad(d.getMonth() + 1) + '-' + uiStorePad(d.getDate())
+      + 'T' + uiStorePad(d.getHours()) + ':' + uiStorePad(d.getMinutes()) + ':' + uiStorePad(d.getSeconds())
+      + '.' + uiStorePad(d.getMilliseconds(), 3)
+      + sign + uiStorePad(Math.floor(abs / 60)) + ':' + uiStorePad(abs % 60)
+  }
+  // 备份文件名里的时间戳：定宽 + 字典序=时间序（与 v1 uiSaveBackup 同一格式）
+  function uiStoreStamp() {
+    const d = new Date()
+    return '' + d.getFullYear() + uiStorePad(d.getMonth() + 1) + uiStorePad(d.getDate())
+      + 'T' + uiStorePad(d.getHours()) + uiStorePad(d.getMinutes()) + uiStorePad(d.getSeconds())
+      + uiStorePad(d.getMilliseconds(), 3)
+  }
+  function uiStoreErr(error, pathStr) {
+    const out = { ok: false, error: error }
+    if (pathStr) out.path = pathStr
+    return out
+  }
+  function uiStorePlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v) }
+  function uiStoreHas(map, key) { return !!map && Object.prototype.hasOwnProperty.call(map, key) }
+  function uiStoreSizeOk(v) {
+    return Array.isArray(v) && v.length === 2
+      && Number.isInteger(v[0]) && Number.isInteger(v[1])
+      && v[0] >= UI_STORE_SIZES_MIN && v[0] <= UI_STORE_SIZES_MAX
+      && v[1] >= UI_STORE_SIZES_MIN && v[1] <= UI_STORE_SIZES_MAX
+  }
+  function uiStorePageIdOk(id) { return typeof id === 'string' && UI_STORE_PAGE_ID_RE.test(id) }
+  function uiStoreProjectIdOk(id) { return typeof id === 'string' && UI_STORE_PROJECT_ID_RE.test(id) }
+  function uiStoreNodeIdOk(id) { return typeof id === 'string' && UI_STORE_NODE_ID_RE.test(id) }
+  function uiStoreBase36(len) {
+    let s = ''
+    while (s.length < len) s += Math.random().toString(36).slice(2)
+    return s.slice(0, len)
+  }
+
+  // ── 路径：先校验再拼，最后再用 resolve+前缀双保险（就算校验漏了也出不了 ui-projects）──
+  function uiStoreRoot() { return String(uiProjectsDir()) }
+  function uiStoreProjectDir(project) { return path.join(uiStoreRoot(), project) }
+  function uiStorePagesDir(project) { return path.join(uiStoreProjectDir(project), 'pages') }
+  function uiStoreProjectFile(project) { return path.join(uiStoreProjectDir(project), 'project.json') }
+  function uiStorePageFile(project, id) { return path.join(uiStorePagesDir(project), id + '.json') }
+  function uiStoreInside(full) {
+    const rootRes = path.resolve(uiStoreRoot())
+    const fullRes = path.resolve(full)
+    if (fullRes === rootRes) return false
+    const prefix = rootRes.replace(/[\\/]+$/, '') + path.sep
+    if (fullRes.indexOf(prefix) !== 0) return false
+    const rel = path.relative(rootRes, fullRes)
+    return !!rel && rel.indexOf('..') !== 0 && !path.isAbsolute(rel)
+  }
+
+  // ══ 校验：页面 / 节点 / 字段（写盘前必过）════════════════════════════════
+  //   path 一律用「root.children[2].gap」这种可读路径回给调用方（规范 §校验 5）
+  function uiStoreValidatePage(page, lenient) {
+    if (!uiStorePlainObject(page)) return uiStoreErr('页面必须是 JSON 对象', 'page')
+    if (page.version !== UI_STORE_VERSION) return uiStoreErr('页面 version 必须是 2', 'version')
+    if (!uiStorePageIdOk(page.id)) return uiStoreErr('页面 id 不合法（应为 p- + 4~16 位小写 base36）', 'id')
+    const name = typeof page.name === 'string' ? page.name.trim() : ''
+    if (!name) return uiStoreErr('页面 name 不能为空', 'name')
+    if (name.length > UI_STORE_NAME_MAX) return uiStoreErr('页面 name 太长（最多 ' + UI_STORE_NAME_MAX + ' 个字符）', 'name')
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return uiStoreErr('页面 name 不能包含控制字符', 'name')
+    page.name = name
+    if (page.size === undefined) page.size = null
+    if (!(page.size === null || uiStoreSizeOk(page.size))) {
+      return uiStoreErr('页面 size 必须是 null 或 [宽, 高] 两个 8–4000 的整数', 'size')
+    }
+    if (page.platform === undefined) page.platform = null
+    if (!(page.platform === null || UI_STORE_PLATFORMS.indexOf(page.platform) >= 0)) {
+      return uiStoreErr('页面 platform 必须是 null / web / ios / android', 'platform')
+    }
+    if (page.paper === undefined) page.paper = 'light'
+    if (UI_STORE_PAPERS.indexOf(page.paper) < 0) return uiStoreErr('页面 paper 只能是 light / dark', 'paper')
+    if (page.notes === undefined) page.notes = []
+    if (!Array.isArray(page.notes) || page.notes.some(function (n) { return typeof n !== 'string' })) {
+      return uiStoreErr('页面 notes 必须是字符串数组', 'notes')
+    }
+    if (typeof page.createdAt !== 'string' || !page.createdAt) page.createdAt = uiStoreNow()
+    if (typeof page.updatedAt !== 'string' || !page.updatedAt) page.updatedAt = page.createdAt
+    if (!page.root) return uiStoreErr('缺 root（节点树）', 'root')
+    // lenient 只用于**读**（GET/清单/导出/删除）：老 md 迁移过来的页面可能带渲染器不认的
+    //   历史字段（如 input.placeholder / button.variants）——读要能看见，才谈得上修；
+    //   写（patch/replace/rename）一律走严格校验，规范说「写盘时拒绝」✓
+    if (lenient) {
+      const lr = uiStoreValidateNodeLoose(page.root, 'root', 0, { count: 0 })
+      if (!lr.ok) return lr
+      return { ok: true, page: page, nodes: 0 }
+    }
+    // 文件级字段白名单：规范里没有的顶层字段一律拒（不再静默丢弃）
+    const topOk = {
+      version: 1, id: 1, name: 1, size: 1, platform: 1, paper: 1,
+      notes: 1, root: 1, createdAt: 1, updatedAt: 1,
+    }
+    for (const key of Object.keys(page)) {
+      if (!uiStoreHas(topOk, key)) return uiStoreErr('未知页面字段 "' + key + '"', key)
+    }
+    if (!page.root) return uiStoreErr('缺 root（节点树）', 'root')
+    const st = { ids: new Set(), count: 0 }
+    const r = uiStoreValidateNode(page.root, 'root', 0, st)
+    if (!r.ok) return r
+    return { ok: true, page: page, nodes: st.count }
+  }
+
+  // 宽松结构校验（README：只用于读）：不查字段白名单/值类型/id 唯一，
+  //   只保证节点树能安全遍历（对象、children 是数组、深度/节点数不失控）。
+  function uiStoreValidateNodeLoose(node, p, depth, st) {
+    if (depth > UI_STORE_MAX_DEPTH) return uiStoreErr('节点深度超过 ' + UI_STORE_MAX_DEPTH + ' 层', p)
+    if (!uiStorePlainObject(node)) return uiStoreErr('节点必须是 JSON 对象', p)
+    st.count++
+    if (st.count > UI_STORE_MAX_NODES) return uiStoreErr('节点数超过 ' + UI_STORE_MAX_NODES + ' 个', p)
+    if (node.children !== undefined) {
+      if (!Array.isArray(node.children)) return uiStoreErr('children 必须是数组', p + '.children')
+      for (let i = 0; i < node.children.length; i++) {
+        const r = uiStoreValidateNodeLoose(node.children[i], p + '.children[' + i + ']', depth + 1, st)
+        if (!r.ok) return r
+      }
+    }
+    if (node.template !== undefined) {
+      const r = uiStoreValidateNodeLoose(node.template, p + '.template', depth + 1, st)
+      if (!r.ok) return r
+    }
+    return { ok: true }
+  }
+
+  function uiStoreValidateNode(node, p, depth, st) {
+    if (depth > UI_STORE_MAX_DEPTH) return uiStoreErr('节点深度超过 ' + UI_STORE_MAX_DEPTH + ' 层', p)
+    if (!uiStorePlainObject(node)) return uiStoreErr('节点必须是 JSON 对象', p)
+    st.count++
+    if (st.count > UI_STORE_MAX_NODES) return uiStoreErr('节点数超过 ' + UI_STORE_MAX_NODES + ' 个', p)
+    const type = node.type
+    if (typeof type !== 'string' || !uiStoreHas(UI_STORE_TYPES, type)) {
+      return uiStoreErr('未知控件类型 "' + String(node.type) + '"（可用：' + Object.keys(UI_STORE_TYPES).join(' / ') + '）', p + '.type')
+    }
+    // id：缺则按路径自动生成（规范 §校验 2）；有则必须唯一
+    if (node.id === undefined || node.id === null || node.id === '') {
+      node.id = uiStoreGenNodeId(p, st)
+    }
+    if (!uiStoreNodeIdOk(node.id)) {
+      return uiStoreErr('节点 id 不合法（1–64 位字母/数字/下划线/减号/中文，不能含点、括号、路径分隔符）', p + '.id')
+    }
+    if (st.ids.has(node.id)) return uiStoreErr('节点 id 重复："' + node.id + '"', p + '.id')
+    st.ids.add(node.id)
+    // 字段级：白名单 + 值类型
+    for (const key of Object.keys(node)) {
+      if (key === 'type' || key === 'id' || key === 'children') continue
+      if (key === 'template') {
+        if (type === 'list') continue           // list 的模板节点在下面单独递归校验
+        return uiStoreErr('控件 ' + type + ' 不支持字段 "template"', p + '.template')
+      }
+      const allowed = uiStoreHas(UI_STORE_UNIVERSAL, key) || uiStoreHas(UI_STORE_FIELDS_BY_TYPE[type], key)
+      if (!allowed) return uiStoreErr('控件 ' + type + ' 不支持字段 "' + key + '"', p + '.' + key)
+      const vr = uiStoreValidateField(type, key, node[key], p + '.' + key)
+      if (!vr.ok) return vr
+      if (vr.value === undefined) delete node[key]
+      else node[key] = vr.value
+    }
+    if (node.children !== undefined) {
+      if (!Array.isArray(node.children)) return uiStoreErr('children 必须是数组', p + '.children')
+      for (let i = 0; i < node.children.length; i++) {
+        const r = uiStoreValidateNode(node.children[i], p + '.children[' + i + ']', depth + 1, st)
+        if (!r.ok) return r
+      }
+    }
+    if (node.template !== undefined && type === 'list') {
+      const r = uiStoreValidateNode(node.template, p + '.template', depth + 1, st)
+      if (!r.ok) return r
+    }
+    return { ok: true }
+  }
+
+  // 按路径生成稳定 id：root.children[2].children[0] → n-2-0（冲突再加 -2/-3）
+  function uiStoreGenNodeId(p, st) {
+    let stem = p === 'root' ? 'root'
+      : p.replace(/^root\.?/, '')
+        .replace(/children\[(\d+)\]/g, '-$1')
+        .replace(/\.template/g, '-tpl')
+        .replace(/[^A-Za-z0-9\-]/g, '')
+        .replace(/-+/g, '-')
+        .replace(/^-+|-+$/g, '')
+    if (!stem) stem = 'n'
+    if (stem.length > 56) stem = stem.slice(0, 56)
+    let id = 'n-' + stem
+    let n = 2
+    while (st.ids.has(id) || !uiStoreNodeIdOk(id)) { id = 'n-' + stem + '-' + n; n++ }
+    return id
+  }
+
+  function uiStoreValidateField(type, key, value, p) {
+    const kind = UI_STORE_FIELD_KIND[key]
+    if (kind === undefined) return uiStoreErr('字段 "' + key + '" 没有类型校验规则（白名单与类型表不同步）', p)
+    if (kind === 'node') return { ok: true, value: value }
+    // null/undefined = 删除该字段（与 v1 setProp 的 isBlank 语义一致）；'' 是合法字符串值
+    if (value === null || value === undefined) return { ok: true, value: undefined }
+    if (kind === 'id') {
+      if (!uiStoreNodeIdOk(value)) return uiStoreErr('节点 id 不合法（1–64 位字母/数字/下划线/减号/中文）', p)
+      return { ok: true, value: value }
+    }
+    if (kind === 'string') {
+      if (typeof value !== 'string') return uiStoreErr(key + ' 必须是字符串（收到：' + JSON.stringify(value) + '）', p)
+      return { ok: true, value: value }
+    }
+    if (kind === 'number') {
+      let n = value
+      if (typeof n === 'string' && n.trim() !== '') n = Number(n)
+      if (typeof n !== 'number' || !isFinite(n)) {
+        return uiStoreErr(key + ' 必须是数字（收到：' + JSON.stringify(value) + '）', p)
+      }
+      return { ok: true, value: n }
+    }
+    if (kind === 'boolean') {
+      if (typeof value !== 'boolean') return uiStoreErr(key + ' 必须是布尔值（收到：' + JSON.stringify(value) + '）', p)
+      return { ok: true, value: value }
+    }
+    if (kind === 'role') {
+      if (typeof value !== 'string' || !uiStoreHas(UI_STORE_ROLES, value)) {
+        return uiStoreErr('role 只能是 ' + Object.keys(UI_STORE_ROLES).join(' / ') + '（收到：' + JSON.stringify(value) + '）', p)
+      }
+      return { ok: true, value: value }
+    }
+    if (kind === 'variant') {
+      if (typeof value !== 'string' || UI_STORE_VARIANTS.indexOf(value) < 0) {
+        return uiStoreErr('variant 只能是 ' + UI_STORE_VARIANTS.join(' / ') + '（收到：' + JSON.stringify(value) + '）', p)
+      }
+      return { ok: true, value: value }
+    }
+    if (kind === 'icon') {
+      if (typeof value !== 'string' || UI_STORE_ICONS.indexOf(value) < 0) {
+        return uiStoreErr('name 必须是内置图标名：' + UI_STORE_ICONS.join(' ') + '（收到：' + JSON.stringify(value) + '）', p)
+      }
+      return { ok: true, value: value }
+    }
+    if (kind === 'items') {
+      if (typeof value === 'number') {
+        if (!isFinite(value) || value < 0) return uiStoreErr('items 必须是数量或对象数组（收到：' + JSON.stringify(value) + '）', p)
+        return { ok: true, value: Math.floor(value) }
+      }
+      if (Array.isArray(value)) {
+        if (!value.every(function (v) { return uiStorePlainObject(v) })) {
+          return uiStoreErr('items 数组里每一项都必须是对象（列表项数据）', p)
+        }
+        return { ok: true, value: value }
+      }
+      return uiStoreErr('items 必须是数量或对象数组（收到：' + JSON.stringify(value) + '）', p)
+    }
+    if (kind === 'pin') {
+      if (!uiStorePlainObject(value)) return uiStoreErr('pin 必须是对象 {left,right,top,bottom,cx,cy,w,h}', p)
+      const out = {}
+      for (const k of Object.keys(value)) {
+        if (UI_STORE_PIN_KEYS.indexOf(k) < 0) return uiStoreErr('pin 不支持键 "' + k + '"', p + '.' + k)
+        const n = Number(value[k])
+        if (!isFinite(n)) return uiStoreErr('pin.' + k + ' 必须是数字（收到：' + JSON.stringify(value[k]) + '）', p + '.' + k)
+        out[k] = n
+      }
+      return { ok: true, value: out }
+    }
+    if (kind === 'on') {
+      // switch 的 on = 开关状态（布尔）；其它控件的 on = 事件表（如 {click:"go:列表"}）
+      if (type === 'switch') {
+        if (typeof value !== 'boolean') return uiStoreErr('switch 的 on 必须是布尔值（开关状态，收到：' + JSON.stringify(value) + '）', p)
+        return { ok: true, value: value }
+      }
+      if (!uiStorePlainObject(value)) return uiStoreErr('on 必须是事件对象，如 {click:"go:列表"}', p)
+      for (const k of Object.keys(value)) {
+        if (typeof value[k] !== 'string') return uiStoreErr('on.' + k + ' 必须是字符串动作（收到：' + JSON.stringify(value[k]) + '）', p + '.' + k)
+      }
+      return { ok: true, value: value }
+    }
+    return uiStoreErr('字段 "' + key + '" 的类型规则未知：' + kind, p)
+  }
+
+  // ══ project.json 读取 / 校验 ═════════════════════════════════════════════
+  function uiStoreNormalizeProject(pj, dirName) {
+    if (!uiStorePlainObject(pj)) return uiStoreErr('项目清单必须是 JSON 对象', 'project')
+    if (pj.version !== UI_STORE_VERSION) return uiStoreErr('项目 version 必须是 2', 'version')
+    if (!uiStoreProjectIdOk(pj.id)) return uiStoreErr('项目 id 不合法', 'id')
+    // 规范：项目名 = 目录名（以目录为准，避免两处名字不一致再各说各话）
+    pj.name = dirName
+    if (!uiStoreSizeOk(pj.size)) return uiStoreErr('项目 size 必须是 [宽, 高] 两个 8–4000 的整数', 'size')
+    if (UI_STORE_PLATFORMS.indexOf(pj.platform) < 0) return uiStoreErr('项目 platform 必须是 web / ios / android', 'platform')
+    if (!Array.isArray(pj.order)) pj.order = []
+    const seen = {}
+    const order = []
+    for (const id of pj.order) {
+      if (typeof id !== 'string' || !uiStorePageIdOk(id)) return uiStoreErr('项目 order 里有不合法的页面 id', 'order')
+      if (seen[id]) continue
+      seen[id] = 1
+      order.push(id)
+    }
+    pj.order = order
+    if (typeof pj.createdAt !== 'string' || !pj.createdAt) pj.createdAt = uiStoreNow()
+    if (typeof pj.updatedAt !== 'string' || !pj.updatedAt) pj.updatedAt = pj.createdAt
+    return { ok: true, project: pj }
+  }
+
+  function uiStoreLoadProject(name) {
+    if (typeof name !== 'string' || !name) return { ok: false, status: 400, error: '缺 project 字段（应为项目名）' }
+    const bad = uiProjectNameError(name)
+    if (bad) return { ok: false, status: 400, error: bad }
+    const dir = path.join(uiStoreRoot(), name)
+    if (!uiStoreInside(dir)) return { ok: false, status: 400, error: '项目路径不合法' }
+    let st = null
+    try { st = nodefs.statSync(dir) } catch (_) { st = null }
+    if (!st || !st.isDirectory()) return { ok: false, status: 404, error: '项目不存在' }
+    const file = path.join(dir, 'project.json')
+    let text = ''
+    try { text = nodefs.readFileSync(file, 'utf8') } catch (_) {
+      return { ok: false, status: 404, error: '项目不存在（缺 project.json）' }
+    }
+    let pj = null
+    try { pj = JSON.parse(text) } catch (e) {
+      return { ok: false, status: 500, error: 'project.json 不是合法 JSON：' + (e && e.message) }
+    }
+    const v = uiStoreNormalizeProject(pj, name)
+    if (!v.ok) return { ok: false, status: 500, error: 'project.json 不合法：' + v.error, path: v.path }
+    return { ok: true, name: name, dir: dir, file: file, text: text, project: v.project }
+  }
+
+  // 页面 id 清单（只认 pages/*.json 且 id 合法；按 id 字典序）
+  function uiStorePageIds(projectName) {
+    let files = []
+    try { files = nodefs.readdirSync(uiStorePagesDir(projectName)) } catch (_) { return [] }
+    const ids = []
+    for (const f of files) {
+      if (!/\.json$/i.test(f)) continue
+      const id = f.replace(/\.json$/i, '')
+      if (uiStorePageIdOk(id)) ids.push(id)
+    }
+    ids.sort()
+    return ids
+  }
+
+  // order 里的先排；不在 order 里的排最后（按 id 字典序）—— 规范 §project.json
+  function uiStoreOrderedIds(projectName, project) {
+    const existing = uiStorePageIds(projectName)
+    const have = new Set(existing)
+    const out = []
+    const used = new Set()
+    for (const id of (project.order || [])) {
+      if (have.has(id) && !used.has(id)) { used.add(id); out.push(id) }
+    }
+    for (const id of existing) {
+      if (!used.has(id)) { used.add(id); out.push(id) }
+    }
+    return out
+  }
+
+  // 读一页（不做项目加载；handlers 先 loadProject 再调这个）
+  function uiStoreReadPageAt(projectName, id) {
+    if (!uiStorePageIdOk(id)) return { ok: false, status: 400, error: '页面 id 不合法（应为 p- + 4~16 位小写 base36）' }
+    const file = uiStorePageFile(projectName, id)
+    if (!uiStoreInside(file)) return { ok: false, status: 400, error: '页面路径不合法' }
+    if (!nodefs.existsSync(file)) return { ok: false, status: 404, error: '页面不存在' }
+    let text = ''
+    try { text = nodefs.readFileSync(file, 'utf8') } catch (e) {
+      return { ok: false, status: 500, error: '读不到页面文件：' + (e && e.message) }
+    }
+    let page = null
+    try { page = JSON.parse(text) } catch (e) {
+      return { ok: false, status: 500, error: '页面文件不是合法 JSON：' + (e && e.message) }
+    }
+    if (page && page.id !== id) {
+      return { ok: false, status: 500, error: '页面文件里的 id（' + page.id + '）与文件名不一致' }
+    }
+    const v = uiStoreValidatePage(page, true)
+    if (!v.ok) return { ok: false, status: 500, error: '页面文件不合法：' + v.error, path: v.path }
+    return { ok: true, page: page, text: text, rev: uiSaveRev(text), file: file }
+  }
+
+  // 页面名清单（用于同项目重名校验；坏文件跳过）
+  function uiStorePageNames(projectName, project) {
+    const names = []
+    for (const id of uiStoreOrderedIds(projectName, project)) {
+      try {
+        const page = JSON.parse(nodefs.readFileSync(uiStorePageFile(projectName, id), 'utf8'))
+        if (page && typeof page.name === 'string') names.push(page.name)
+      } catch (_) {}
+    }
+    return names
+  }
+
+  function uiStorePageNameError(name) {
+    const s = typeof name === 'string' ? name.trim() : ''
+    if (!s) return '页面名不能为空'
+    if (s.length > UI_STORE_NAME_MAX) return '页面名太长（最多 ' + UI_STORE_NAME_MAX + ' 个字符）'
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(s)) return '页面名不能包含控制字符'
+    return ''
+  }
+
+  function uiStorePageSummary(projectName, id) {
+    const r = uiStoreReadPageAt(projectName, id)
+    if (!r.ok) return null
+    const page = r.page
+    return {
+      id: page.id, name: page.name, size: page.size, platform: page.platform,
+      paper: page.paper, updatedAt: page.updatedAt, rev: r.rev,
+    }
+  }
+
+  // ══ 备份 / 原子写（复用 10-save.js 的原子写与 rev；备份目录/命名按 v2 规范）══
+  function uiStorePruneBackups(dir, base) {
+    const re = new RegExp('^' + String(base).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.(\\d{8})T(\\d{9})(?:-(\\d+))?\\.json$')
+    let names = []
+    try { names = nodefs.readdirSync(dir) } catch (_) { return }
+    const items = []
+    for (const f of names) {
+      const m = re.exec(f)
+      if (!m) continue
+      // 定宽时间戳 + 同毫秒序号：按 (stamp, seq) 排，别用纯字典序
+      //   （纯字典序里 "…123-1.json" 会排到 "…123.json" 前面，同毫秒连写时会删错最旧）
+      items.push({ file: f, stamp: m[1] + 'T' + m[2], seq: m[3] ? Number(m[3]) : 0 })
+    }
+    items.sort(function (a, b) {
+      if (a.stamp !== b.stamp) return a.stamp < b.stamp ? -1 : 1
+      return a.seq - b.seq
+    })
+    for (let i = 0; i < items.length - UI_STORE_BACKUP_KEEP; i++) {
+      try { nodefs.unlinkSync(path.join(dir, items[i].file)) } catch (_) {}
+    }
+  }
+
+  // 覆盖前备份：<项目目录>/.backup/<base>.<ts>.json，失败不影响保存（少一层后悔药 ≠ 不能存）
+  function uiStoreBackupText(projectDir, base, oldText) {
+    try {
+      const dir = path.join(projectDir, UI_STORE_BACKUP_DIR)
+      nodefs.mkdirSync(dir, { recursive: true })
+      const stamp = uiStoreStamp()
+      let file = path.join(dir, base + '.' + stamp + '.json')
+      for (let n = 1; nodefs.existsSync(file) && n < 100; n++) {
+        file = path.join(dir, base + '.' + stamp + '-' + n + '.json')
+      }
+      nodefs.writeFileSync(file, oldText, 'utf8')
+      uiStorePruneBackups(dir, base)
+    } catch (e) {
+      console.error('[collab-canvas] ui-v2 备份失败（不影响保存）:', e && e.message)
+    }
+  }
+
+  // 写一页：备份旧文本 → tmp+fsync+rename 原子替换 → 返回 rev/文本
+  function uiStoreWritePage(projectName, page, oldText) {
+    const dir = uiStoreProjectDir(projectName)
+    const file = uiStorePageFile(projectName, page.id)
+    if (!uiStoreInside(file)) throw new Error('页面路径不合法')
+    nodefs.mkdirSync(uiStorePagesDir(projectName), { recursive: true })
+    const text = JSON.stringify(page, null, 2)
+    if (typeof oldText === 'string') uiStoreBackupText(dir, page.id, oldText)
+    uiSaveWriteAtomic(file, text)
+    return { file: file, text: text, rev: uiSaveRev(text) }
+  }
+
+  // 写 project.json（order / updatedAt 变化都走这里；覆盖前也备份）
+  function uiStoreWriteProject(projectName, project, oldText) {
+    const dir = uiStoreProjectDir(projectName)
+    project.name = projectName
+    const text = JSON.stringify(project, null, 2)
+    if (typeof oldText === 'string') uiStoreBackupText(dir, 'project', oldText)
+    uiSaveWriteAtomic(path.join(dir, 'project.json'), text)
+    return { text: text, rev: uiSaveRev(text) }
+  }
+
+  // 页面写成功后刷新 project.updatedAt（失败只记日志：页面已经存对了，别因此回滚）
+  function uiStoreTouchProject(projectName) {
+    try {
+      const r = uiStoreLoadProject(projectName)
+      if (!r.ok) return
+      r.project.updatedAt = uiStoreNow()
+      uiStoreWriteProject(projectName, r.project, r.text)
+    } catch (e) {
+      console.error('[collab-canvas] ui-v2 刷新 project.json 失败（不影响页面保存）:', e && e.message)
+    }
+  }
+
+  // ══ patch 路径：root.children[2].gap ═════════════════════════════════════
+  function uiStoreParsePath(p) {
+    if (typeof p !== 'string' || !p.trim()) return { ok: false, error: 'path 必须是非空字符串' }
+    const s = p.trim()
+    const parts = s.split('.')
+    if (parts[0] !== 'root') return { ok: false, error: 'path 必须以 root 开头（例：root.children[2].gap）' }
+    const segs = []
+    for (const raw of parts) {
+      if (!raw) return { ok: false, error: 'path 里有空段：' + p }
+      const m = /^([A-Za-z][A-Za-z0-9_]*)((?:\[\d+\])*)$/.exec(raw)
+      if (!m) return { ok: false, error: 'path 段不合法："' + raw + '"（只支持 key、children[n]）' }
+      const idxs = []
+      const re = /\[(\d+)\]/g
+      let mm = null
+      while ((mm = re.exec(m[2])) !== null) idxs.push(Number(mm[1]))
+      segs.push({ key: m[1], idxs: idxs })
+    }
+    if (segs[0].idxs.length) return { ok: false, error: 'path 必须以 root 开头' }
+    return { ok: true, segs: segs }
+  }
+
+  function uiStoreApplyOp(page, op) {
+    if (!uiStorePlainObject(op)) return uiStoreErr('ops 里每一项都必须是 {path,value} 对象', 'ops')
+    if (typeof op.path !== 'string') return uiStoreErr('op.path 必须是字符串', 'ops')
+    if (!Object.prototype.hasOwnProperty.call(op, 'value')) return uiStoreErr('op 缺 value 字段（要删除字段请传 null）', op.path)
+    const parsed = uiStoreParsePath(op.path)
+    if (!parsed.ok) return uiStoreErr(parsed.error, op.path)
+    const segs = parsed.segs
+    let cur = page.root
+    let curPath = 'root'
+    for (let i = 1; i < segs.length; i++) {
+      const seg = segs[i]
+      const last = i === segs.length - 1
+      if (seg.key === 'children') {
+        if (seg.idxs.length !== 1) return uiStoreErr('只有 children 支持一个下标，且不能连续下标', op.path)
+        if (!cur || !Array.isArray(cur.children)) return uiStoreErr('路径不存在：' + curPath + ' 没有 children 数组', op.path)
+        const idx = seg.idxs[0]
+        if (!Number.isInteger(idx) || idx < 0 || idx >= cur.children.length) {
+          return uiStoreErr('children 下标越界：' + idx + '（共 ' + cur.children.length + ' 个）', op.path)
+        }
+        const childPath = curPath + '.children[' + idx + ']'
+        if (last) {
+          if (!uiStorePlainObject(op.value)) return uiStoreErr('替换节点时 value 必须是节点对象', curPath + '.children[' + idx + ']')
+          cur.children[idx] = op.value
+          return { ok: true }
+        }
+        const child = cur.children[idx]
+        if (!uiStorePlainObject(child)) return uiStoreErr('路径不存在：' + childPath + ' 不是对象', op.path)
+        cur = child
+        curPath = childPath
+        continue
+      }
+      if (seg.key === 'template') {
+        if (seg.idxs.length) return uiStoreErr('template 不支持下标', op.path)
+        if (!cur || !uiStorePlainObject(cur.template)) return uiStoreErr('路径不存在：' + curPath + ' 没有 template 节点', op.path)
+        const tplPath = curPath + '.template'
+        if (last) {
+          if (!uiStorePlainObject(op.value)) return uiStoreErr('替换 template 时 value 必须是节点对象', tplPath)
+          cur.template = op.value
+          return { ok: true }
+        }
+        cur = cur.template
+        curPath = tplPath
+        continue
+      }
+      if (!last) return uiStoreErr('路径中间段只能是 children[n] / template（收到 "' + seg.key + '"）', op.path)
+      if (seg.idxs.length) return uiStoreErr('字段 "' + seg.key + '" 不支持下标', op.path)
+      if (seg.key === 'children') return uiStoreErr('children 不能用整块赋值，请用 children[n]', op.path)
+      const p = curPath + '.' + seg.key
+      const type = cur && cur.type
+      const allowed = uiStoreHas(UI_STORE_UNIVERSAL, seg.key) || uiStoreHas(UI_STORE_FIELDS_BY_TYPE[type], seg.key)
+      if (!allowed) return uiStoreErr('控件 ' + String(type) + ' 不支持字段 "' + seg.key + '"', p)
+      const vr = uiStoreValidateField(type, seg.key, op.value, p)
+      if (!vr.ok) return vr
+      if (vr.value === undefined) delete cur[seg.key]
+      else cur[seg.key] = vr.value
+      return { ok: true }
+    }
+    // 只有一段：path === 'root' → 整棵节点树替换
+    if (!uiStorePlainObject(op.value)) return uiStoreErr('替换 root 时 value 必须是节点对象', 'root')
+    page.root = op.value
+    return { ok: true }
+  }
+
+  // ══ HTTP 路由 ═══════════════════════════════════════════════════════════
+  function uiStoreSendErr(res, r) {
+    const body = { ok: false, error: r.error || '请求失败' }
+    if (r.path) body.path = r.path
+    httpError(res, r.status || 500, body)
+  }
+
+  async function uiStoreReadBody(req, res) {
+    let body = null
+    try { body = await httpReadJson(req) } catch (_) {
+      httpError(res, 400, { ok: false, error: '请求体不是合法 JSON' })
+      return null
+    }
+    if (!uiStorePlainObject(body)) {
+      httpError(res, 400, { ok: false, error: '请求体必须是 JSON 对象' })
+      return null
+    }
+    return body
+  }
+
+  function uiStoreSendDownload(res, filename, mime, text) {
+    const ascii = String(filename).replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+    res.writeHead(200, {
+      'Content-Type': mime + '; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="' + ascii + '"; filename*=UTF-8\'\'' + encodeURIComponent(filename),
+    })
+    res.end(text)
+  }
+
+  function uiStoreProjectRow(projectName) {
+    const r = uiStoreLoadProject(projectName)
+    if (!r.ok) return null
+    return {
+      id: r.project.id,
+      name: projectName,
+      size: r.project.size,
+      platform: r.project.platform,
+      pages: uiStoreOrderedIds(projectName, r.project).length,
+      updatedAt: r.project.updatedAt,
+    }
+  }
+
+  function initUiStoreHttp(ctx, webServer) {
+    function reg(suffix, method, fn) {
+      ctx.effect(() => webServer.register({ kind: 'exact', path: UI_STORE_BASE + suffix, handler: async (req, res) => {
+        try {
+          if (req.method !== method) { httpError(res, 405, { ok: false, error: '只收 ' + method }); return }
+          await fn(req, res)
+        } catch (e) {
+          httpError(res, 500, { ok: false, error: (e && e.message) || String(e) })
+        }
+      }}))
+    }
+
+    // ── 探活：客户端判断宿主是否已升级到 v2（不改任何状态）──
+    reg('/ping', 'GET', async (req, res) => {
+      httpJson(res, { ok: true, version: UI_STORE_VERSION })
+    })
+
+    // ── GET /projects → [{id,name,size,platform,pages,updatedAt}] ──
+    //   只扫 <root>/ui-projects 下的一级目录；坏项目跳过（列表不该因为一个坏目录整页 500）
+    reg('/projects', 'GET', async (req, res) => {
+      const root = uiStoreRoot()
+      try { nodefs.mkdirSync(root, { recursive: true }) } catch (_) {}
+      let entries = []
+      try { entries = nodefs.readdirSync(root, { withFileTypes: true }) } catch (_) { entries = [] }
+      const out = []
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue
+        const name = ent.name
+        if (name.charAt(0) === '.') continue
+        if (uiProjectNameError(name)) continue
+        const row = uiStoreProjectRow(name)
+        if (!row) continue
+        out.push(row)
+      }
+      out.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : 0 })
+      httpJson(res, { ok: true, projects: out })
+    })
+
+    // ── POST /project {name,size?,platform?} → 建目录 + project.json（不建页面）──
+    reg('/project', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      if (typeof body.name !== 'string') { httpError(res, 400, { ok: false, error: '缺 name 字段（应为字符串）' }); return }
+      const name = body.name.trim()
+      const badName = uiProjectNameError(name)
+      if (badName) { httpError(res, 400, { ok: false, error: badName }); return }
+      const size = (body.size === undefined) ? UI_STORE_DEFAULT_SIZE.slice() : body.size
+      if (!uiStoreSizeOk(size)) { httpError(res, 400, { ok: false, error: 'size 必须是 [宽, 高] 两个 8–4000 的整数' }); return }
+      const platform = (body.platform === undefined) ? 'web' : body.platform
+      if (UI_STORE_PLATFORMS.indexOf(platform) < 0) {
+        httpError(res, 400, { ok: false, error: 'platform 必须是 web / ios / android' }); return
+      }
+      const dir = path.join(uiStoreRoot(), name)
+      if (!uiStoreInside(dir)) { httpError(res, 400, { ok: false, error: '项目路径不合法' }); return }
+      if (nodefs.existsSync(dir)) { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
+      const now = uiStoreNow()
+      const project = {
+        version: UI_STORE_VERSION,
+        id: 'pj-' + uiStoreBase36(8),
+        name: name,
+        size: size,
+        platform: platform,
+        createdAt: now,
+        updatedAt: now,
+        order: [],
+      }
+      try {
+        nodefs.mkdirSync(uiStoreRoot(), { recursive: true })
+        nodefs.mkdirSync(dir)
+      } catch (e) {
+        if (e && e.code === 'EEXIST') { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
+        throw e
+      }
+      let projectRev = ''
+      try {
+        nodefs.mkdirSync(path.join(dir, 'pages'))
+        projectRev = uiStoreWriteProject(name, project, null).rev
+      } catch (e) {
+        // 建一半失败 → 清掉目录，别留下"以后一直 409 说已存在"的死项目
+        try { nodefs.rmSync(dir, { recursive: true, force: true }) } catch (_) {}
+        throw e
+      }
+      httpJson(res, { ok: true, project: project, rev: projectRev, updatedAt: project.updatedAt })
+    })
+
+    // ── POST /pages {project} → 页面清单（按 order；缺 id 的排最后）──
+    reg('/pages', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const pages = []
+      for (const id of uiStoreOrderedIds(body.project, pr.project)) {
+        const row = uiStorePageSummary(body.project, id)
+        if (row) pages.push(row)
+      }
+      httpJson(res, { ok: true, project: body.project, pages: pages })
+    })
+
+    // ── POST /page/get {project,id} → 整页 JSON ──
+    reg('/page/get', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const r = uiStoreReadPageAt(body.project, body.id)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      httpJson(res, { ok: true, page: r.page, rev: r.rev })
+    })
+
+    // ── POST /page/create {project,name?,size?} → 新页（空白 root）──
+    reg('/page/create', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const projectName = body.project
+      const names = uiStorePageNames(projectName, pr.project)
+      let name = ''
+      if (body.name !== undefined && body.name !== null) {
+        name = typeof body.name === 'string' ? body.name.trim() : ''
+        const badName = uiStorePageNameError(name)
+        if (badName) { httpError(res, 400, { ok: false, error: badName }); return }
+        if (names.indexOf(name) >= 0) { httpError(res, 409, { ok: false, error: '页面名称已存在' }); return }
+      } else {
+        for (let n = 1; n < 100000; n++) {
+          const cand = '页面 ' + n
+          if (names.indexOf(cand) < 0) { name = cand; break }
+        }
+        if (!name) name = '页面'
+      }
+      let size = null
+      if (body.size !== undefined && body.size !== null) {
+        if (!uiStoreSizeOk(body.size)) { httpError(res, 400, { ok: false, error: 'size 必须是 [宽, 高] 两个 8–4000 的整数' }); return }
+        size = body.size.slice()
+      }
+      const existing = new Set(uiStorePageIds(projectName))
+      let id = ''
+      for (let n = 0; n < 100; n++) {
+        const cand = 'p-' + uiStoreBase36(8)
+        if (!existing.has(cand)) { id = cand; break }
+      }
+      if (!id) throw new Error('生成页面 id 失败（重试 100 次仍冲突）')
+      const now = uiStoreNow()
+      const page = {
+        version: UI_STORE_VERSION,
+        id: id,
+        name: name,
+        size: size,
+        platform: null,
+        paper: 'light',
+        notes: [],
+        root: {
+          type: 'col',
+          id: 'root',
+          pad: 20,
+          gap: 12,
+          children: [
+            { type: 'text', id: 't1', text: '新页面', role: 'body' },
+            { type: 'button', id: 'btn1', text: '按钮', variant: 'primary', full: true },
+          ],
+        },
+        createdAt: now,
+        updatedAt: now,
+      }
+      const v = uiStoreValidatePage(page)
+      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
+      const w = uiStoreWritePage(projectName, page, null)
+      // 页面写成功后再改 order（失败只记日志：页面文件已经在，order 缺了也只是排最后）
+      try {
+        pr.project.order.push(id)
+        pr.project.updatedAt = uiStoreNow()
+        uiStoreWriteProject(projectName, pr.project, pr.text)
+      } catch (e) {
+        console.error('[collab-canvas] ui-v2 建页后写 project.json 失败（页面已存在，order 缺项会排最后）:', e && e.message)
+      }
+      httpJson(res, { ok: true, page: page, rev: w.rev, updatedAt: page.updatedAt })
+    })
+
+    // ── POST /page/patch {project,id,ops:[{path,value}],baseRev?} ──
+    reg('/page/patch', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const r = uiStoreReadPageAt(body.project, body.id)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      if (body.baseRev !== undefined && body.baseRev !== null && String(body.baseRev) !== '') {
+        if (String(body.baseRev) !== r.rev) {
+          httpError(res, 409, {
+            ok: false, code: 'conflict', error: '页面已被修改（baseRev 与磁盘不一致，本次未写入）',
+            current: { rev: r.rev, updatedAt: r.page.updatedAt },
+          })
+          return
+        }
+      }
+      if (!Array.isArray(body.ops)) { httpError(res, 400, { ok: false, error: '缺 ops 字段（应为数组 [{path,value}]）' }); return }
+      const page = r.page
+      for (let i = 0; i < body.ops.length; i++) {
+        const applied = uiStoreApplyOp(page, body.ops[i])
+        if (!applied.ok) {
+          uiStoreSendErr(res, { status: 400, error: 'ops[' + i + '] ' + applied.error, path: applied.path })
+          return
+        }
+      }
+      page.updatedAt = uiStoreNow()
+      const v = uiStoreValidatePage(page)
+      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
+      const w = uiStoreWritePage(body.project, page, r.text)
+      uiStoreTouchProject(body.project)
+      httpJson(res, { ok: true, id: page.id, page: page, rev: w.rev, updatedAt: page.updatedAt })
+    })
+
+    // ── POST /page/replace {project,id,spec,baseRev?} ──
+    reg('/page/replace', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const r = uiStoreReadPageAt(body.project, body.id)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      if (body.baseRev !== undefined && body.baseRev !== null && String(body.baseRev) !== '') {
+        if (String(body.baseRev) !== r.rev) {
+          httpError(res, 409, {
+            ok: false, code: 'conflict', error: '页面已被修改（baseRev 与磁盘不一致，本次未写入）',
+            current: { rev: r.rev, updatedAt: r.page.updatedAt },
+          })
+          return
+        }
+      }
+      const spec = body.spec
+      if (!uiStorePlainObject(spec)) { httpError(res, 400, { ok: false, error: '缺 spec 字段（应为页面 JSON 对象）' }); return }
+      const specOk = {
+        version: 1, id: 1, name: 1, size: 1, platform: 1, paper: 1,
+        notes: 1, root: 1, createdAt: 1, updatedAt: 1,
+      }
+      for (const key of Object.keys(spec)) {
+        if (!uiStoreHas(specOk, key)) { httpError(res, 400, { ok: false, error: 'spec 里有未知页面字段 "' + key + '"', path: key }); return }
+      }
+      if (spec.version !== undefined && spec.version !== UI_STORE_VERSION) {
+        httpError(res, 400, { ok: false, error: 'spec.version 必须是 2', path: 'version' }); return
+      }
+      if (spec.id !== undefined && spec.id !== r.page.id) {
+        httpError(res, 400, { ok: false, error: 'spec.id 与路由 id 不一致（id 不可改）', path: 'id' }); return
+      }
+      const name = (spec.name === undefined) ? r.page.name : spec.name
+      const badName = uiStorePageNameError(name)
+      if (badName) { httpError(res, 400, { ok: false, error: badName, path: 'name' }); return }
+      const names = uiStorePageNames(body.project, pr.project)
+      // 名字没变时允许；变重了才 409
+      if (name !== r.page.name && names.indexOf(name) >= 0) {
+        httpError(res, 409, { ok: false, error: '页面名称已存在' }); return
+      }
+      const page = {
+        version: UI_STORE_VERSION,
+        id: r.page.id,
+        name: name,
+        size: (spec.size === undefined) ? null : spec.size,
+        platform: (spec.platform === undefined) ? null : spec.platform,
+        paper: (spec.paper === undefined) ? 'light' : spec.paper,
+        notes: (spec.notes === undefined) ? [] : spec.notes,
+        root: spec.root,
+        createdAt: r.page.createdAt,
+        updatedAt: uiStoreNow(),
+      }
+      const v = uiStoreValidatePage(page)
+      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
+      const w = uiStoreWritePage(body.project, page, r.text)
+      uiStoreTouchProject(body.project)
+      httpJson(res, { ok: true, id: page.id, page: page, rev: w.rev, updatedAt: page.updatedAt })
+    })
+
+    // ── POST /page/rename {project,id,name} ──
+    reg('/page/rename', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const r = uiStoreReadPageAt(body.project, body.id)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      const badName = uiStorePageNameError(body.name)
+      if (badName) { httpError(res, 400, { ok: false, error: badName, path: 'name' }); return }
+      const name = body.name.trim()
+      if (name !== r.page.name) {
+        const names = uiStorePageNames(body.project, pr.project)
+        if (names.indexOf(name) >= 0) { httpError(res, 409, { ok: false, error: '页面名称已存在' }); return }
+      }
+      r.page.name = name
+      r.page.updatedAt = uiStoreNow()
+      const v = uiStoreValidatePage(r.page)
+      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
+      const w = uiStoreWritePage(body.project, r.page, r.text)
+      uiStoreTouchProject(body.project)
+      httpJson(res, { ok: true, id: r.page.id, name: r.page.name, page: r.page, rev: w.rev, updatedAt: r.page.updatedAt })
+    })
+
+    // ── POST /page/delete {project,id} → 删文件 + 从 order 移除 ──
+    reg('/page/delete', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const r = uiStoreReadPageAt(body.project, body.id)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      // 删除前也留一份备份（误删能捞回来）
+      uiStoreBackupText(pr.dir, r.page.id, r.text)
+      nodefs.unlinkSync(r.file)
+      let projectRev = ''
+      try {
+        pr.project.order = pr.project.order.filter(function (id) { return id !== r.page.id })
+        pr.project.updatedAt = uiStoreNow()
+        projectRev = uiStoreWriteProject(body.project, pr.project, pr.text).rev
+      } catch (e) {
+        console.error('[collab-canvas] ui-v2 删除后写 project.json 失败（文件已删，order 里会残留一条无效 id）:', e && e.message)
+      }
+      httpJson(res, { ok: true, id: r.page.id, deleted: true, rev: projectRev || null, updatedAt: pr.project.updatedAt })
+    })
+
+    // ── POST /page/reorder {project,order:[id…]} ──
+    reg('/page/reorder', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      if (!Array.isArray(body.order)) { httpError(res, 400, { ok: false, error: '缺 order 字段（应为页面 id 数组）' }); return }
+      const existing = new Set(uiStorePageIds(body.project))
+      const seen = new Set()
+      const order = []
+      for (const id of body.order) {
+        if (typeof id !== 'string' || !uiStorePageIdOk(id)) {
+          httpError(res, 400, { ok: false, error: 'order 里有不合法的页面 id', path: 'order' }); return
+        }
+        if (!existing.has(id)) { httpError(res, 400, { ok: false, error: 'order 里的页面不存在：' + id, path: 'order' }); return }
+        if (seen.has(id)) { httpError(res, 400, { ok: false, error: 'order 里有重复的页面 id：' + id, path: 'order' }); return }
+        seen.add(id)
+        order.push(id)
+      }
+      // 没列出来的页排最后（按 id 字典序）—— 与 /pages 的读法保持同一规则
+      const rest = Array.from(existing).filter(function (id) { return !seen.has(id) }).sort()
+      pr.project.order = order.concat(rest)
+      pr.project.updatedAt = uiStoreNow()
+      const pw = uiStoreWriteProject(body.project, pr.project, pr.text)
+      httpJson(res, { ok: true, order: pr.project.order.slice(), rev: pw.rev, updatedAt: pr.project.updatedAt })
+    })
+
+    // ── GET /export?project=&format=json|html[&id=] ──
+    reg('/export', 'GET', async (req, res) => {
+      const url = new URL(req.url, 'http://x')
+      const projectName = url.searchParams.get('project')
+      const format = url.searchParams.get('format') || 'json'
+      if (format !== 'json' && format !== 'html') {
+        httpError(res, 400, { ok: false, error: 'format 只能是 json / html（v2 不导出 md）' }); return
+      }
+      const pr = uiStoreLoadProject(projectName)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      let ids = uiStoreOrderedIds(projectName, pr.project)
+      const one = url.searchParams.get('id')
+      if (one !== null && one !== '') {
+        if (!uiStorePageIdOk(one)) { httpError(res, 400, { ok: false, error: '页面 id 不合法' }); return }
+        if (ids.indexOf(one) < 0) { httpError(res, 404, { ok: false, error: '页面不存在' }); return }
+        ids = [one]
+      }
+      const pages = []
+      for (const id of ids) {
+        const r = uiStoreReadPageAt(projectName, id)
+        if (!r.ok) { uiStoreSendErr(res, r); return }
+        pages.push(r.page)
+      }
+      if (format === 'json') {
+        const bundle = { version: UI_STORE_VERSION, project: pr.project, pages: pages }
+        uiStoreSendDownload(res, 'ui-' + projectName + '.json', 'application/json', JSON.stringify(bundle, null, 2))
+        return
+      }
+      // html：宿主不能 require 浏览器渲染器（lib/ui/ui-canvas.js 是浏览器侧文件），
+      //   所以本期**不伪造 HTML**：回 JSON 信封 + 每页 spec，由客户端拿
+      //   __ccvUi.renderScreen / exportHtml 渲染。html 字段固定 null 占位，
+      //   以后宿主能做 SSG 时再填（结构不变，客户端不用改协议）。
+      const pagesOut = pages.map(function (page) {
+        return {
+          id: page.id,
+          name: page.name,
+          size: page.size === null ? pr.project.size.slice() : page.size.slice(),
+          paper: page.paper,
+          html: null,
+          spec: page,
+        }
+      })
+      httpJson(res, {
+        ok: true,
+        format: 'html',
+        project: { name: projectName, size: pr.project.size.slice(), platform: pr.project.platform },
+        pages: pagesOut,
+      })
+    })
+  }

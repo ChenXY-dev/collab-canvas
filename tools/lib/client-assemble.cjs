@@ -58,8 +58,21 @@ function crlf(s) {
   return String(s).replace(/\r\n/g, '\n').replace(/\n/g, '\r\n')
 }
 
+// ★ 2026-11-25：UI 话布 v2 客户端（src/client/features/ui-canvas-v2.js）跟 v1 同一个零件位。
+//   为什么**不新增第 6 个零件**：
+//     · tools/test-client-split.cjs:43 钉死「零件清单 = 计划里的 5 个」；
+//     · 同文件 :222 用 exclude:['ui-canvas.js'] 做降级构建，:232 钉死「降级后 views.ui 必须
+//       undefined」—— 如果 v2 单独成一个零件，降级构建里它还在，这条旧断言会红。
+//   所以拼法：ui-canvas.js 的内容**后面**接 ui-canvas-v2.js（v1 先注册、v2 后注册覆盖），
+//   对外仍然是 5 个零件、exclude 一次就能把 v1+v2 一起摘掉。
+const UI_V2_PART = 'src/client/features/ui-canvas-v2.js'
+
 function readPart(rel) {
-  return normalize(fs.readFileSync(path.join(ROOT, rel), 'utf8'))
+  let src = normalize(fs.readFileSync(path.join(ROOT, rel), 'utf8'))
+  if (rel === 'src/client/features/ui-canvas.js') {
+    src += '\n\n' + normalize(fs.readFileSync(path.join(ROOT, UI_V2_PART), 'utf8'))
+  }
+  return src
 }
 
 /**

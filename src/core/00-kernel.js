@@ -98,6 +98,14 @@ const k = {
   policy: policy,
   utils: { joinPath: joinPath, baseName: baseName, slugify: slugify, err: err },
   http: { httpJson: httpJson, httpError: httpError, httpReadBody: httpReadBody, httpReadJson: httpReadJson },
-  paths: { docsDir: docsDir, docsDirBase: docsDirBase, fallbackDocsDir: fallbackDocsDir, getRoot: getRoot, setRoot: setRoot }
+  paths: {
+    docsDir: docsDir,
+    // UI 话布 v2（一项目一目录、一页一 JSON）的存储根：<workspace>/ui-projects
+    uiProjectsDir: () => joinPath(docsDirBase(), 'ui-projects'),
+    docsDirBase: docsDirBase,
+    fallbackDocsDir: fallbackDocsDir,
+    getRoot: getRoot,
+    setRoot: setRoot
+  }
 }
 return k

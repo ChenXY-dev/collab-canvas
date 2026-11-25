@@ -5,6 +5,7 @@ try {
     initUiHttp(ctx, webServer)
     initUiProjectHttp(ctx, webServer)
     initUiRenameHttp(ctx, webServer)
+    initUiStoreHttp(ctx, webServer)   // v2：/api/canvas/ui/v2/*（JSON 项目/页面）
     initUiModules(ctx, webServer)
     console.log('[collab-canvas] ui-canvas ready, routes = /api/canvas/ui*')
   } else {

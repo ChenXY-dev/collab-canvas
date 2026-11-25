@@ -1,0 +1,932 @@
+#!/usr/bin/env node
+// UI 话布 v2 · 客户端回归（src/client/features/ui-canvas-v2.js）
+//   node tools/test-ui-v2-client.cjs
+//
+// 为什么要有这一份：
+//   v2 数据层（/api/canvas/ui/v2/*）和 v2 视图（lib/ui/ui-view2.js）各有自己的测试，
+//   但"接起来"这一层最容易安静地坏，而且坏法都很像"看起来正常"：
+//     · ping 失败时不回落 → 老宿主上整页空白 ✗
+//     · page.size=null 没折算就交给视图 → 402×0 的怪画布 ✗
+//     · 防抖队列没把回包 rev 当成下一笔 baseRev → 自己撞自己 409 ✗
+//     · 409 直接静默丢弃改动 → 用户以为存上了 ✗
+//     · 导出 HTML 只渲染第一页 → 项目里其它页消失 ✗
+//   → 这一份把**整份客户端零件**塞进 new Function（假 React + 假 fetch + 假视图句柄），
+//     对上面每一条做可观测断言；不碰 lib/ui/**、不碰宿主、零依赖。
+//
+// 覆盖（任务书 ①~⑧）：
+//   ① /v2/ping 失败 → 回落 v1（不报错、不拉项目）；成功 → 用 v2 组件
+//   ② 项目列表渲染 + 选项目 → /pages + /page/get → mount 视图（断言传参/折算）
+//   ③ 新建项目内联表单：平板 → POST /v2/project 体 = {name,size:[768,1024],platform}
+//   ④ onPatch 300ms 防抖 + 单飞；回包 rev 成为第二笔 baseRev；onReplace 带 baseRev
+//   ⑤ 409 → 拉最新页 + view.refresh + DOM 提示；「重试我的改动」把用户改动叠回去
+//   ⑥ ＋页面 / 重命名 / 删除 / 排序 → 对应接口被调用，并重新拉列表
+//   ⑦ 导出 JSON/HTML：请求参数正确；HTML 的 section 数 = 项目页数
+//   ⑧ 没有改动就绝不发写请求（也不乱挂 beforeunload）
+//
+// 环境变量 CCV_UI2_SRC：指向另一份源码（默认本仓库那份）。
+//   用途：拿空文件跑同一份断言，证明这些断言对"没有实现"是真会红的（红→绿证据）。
+'use strict'
+
+const fs = require('fs')
+const path = require('path')
+
+const ROOT = path.join(__dirname, '..')
+const SRC_FILE = process.env.CCV_UI2_SRC
+  ? path.resolve(process.env.CCV_UI2_SRC)
+  : path.join(ROOT, 'src/client/features/ui-canvas-v2.js')
+
+let pass = 0
+let fail = 0
+function ok(name, cond, extra) {
+  if (cond) { pass++; console.log('  ✓ ' + name); return true }
+  fail++
+  console.log('  ✗ ' + name + (extra != null ? ('\n      ' + String(extra).slice(0, 600)) : ''))
+  return false
+}
+function eq(a, b, name) {
+  return ok(name, JSON.stringify(a) === JSON.stringify(b), '实际 ' + JSON.stringify(a) + '，期望 ' + JSON.stringify(b))
+}
+function section(title) { console.log('\n══ ' + title + ' ══') }
+// CCV_UI2_TRACE=1：把「写队列 / 409」实际发出去的 body 打出来（给验收留实测输出，平时不吵）
+const TRACE = !!process.env.CCV_UI2_TRACE
+function trace(label, value) {
+  if (!TRACE) return
+  console.log('  · ' + label + ' = ' + ((typeof value === 'string') ? value : JSON.stringify(value)))
+}
+
+let SRC = ''
+try { SRC = fs.readFileSync(SRC_FILE, 'utf8') } catch (e) { SRC = '' }
+console.log('源码：' + SRC_FILE + (SRC ? ('（' + SRC.length + ' 字符）') : '（读不到 → 全部断言应红）'))
+
+const WANT = [
+  'CcvUiCanvasV2View', 'CcvUiCanvasTabV2', 'ccvUi2MakeWriteQueue', 'ccvUi2BuildExportHtml',
+  'ccvUi2FoldPage', 'ccvUi2ApplyOps', 'ccvUi2Ping', 'ccvUi2MakeUnloadGuard',
+]
+
+/* ══════════════════════════════════════════════════════════════════════
+   一、通用小工具
+   ══════════════════════════════════════════════════════════════════════ */
+function tick(n) {
+  let p = Promise.resolve()
+  for (let i = 0; i < (n || 4); i++) p = p.then(function () { return new Promise(function (r) { setImmediate(r) }) })
+  return p
+}
+function flat(node, out) {
+  out = out || []
+  if (node == null || node === false || node === true) return out
+  if (Array.isArray(node)) {
+    for (const n of node) flat(n, out)
+    return out
+  }
+  if (typeof node !== 'object') return out
+  out.push(node)
+  const kids = (node.children || []).concat(
+    node.props && node.props.children != null ? [].concat(node.props.children) : []
+  )
+  for (const c of kids) flat(c, out)
+  return out
+}
+function textOf(node) {
+  if (node == null || node === true || node === false) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (typeof node !== 'object') return ''
+  const kids = (node.children || []).concat(
+    node.props && node.props.children != null ? [].concat(node.props.children) : []
+  )
+  return kids.map(textOf).join('')
+}
+function allText(node) { return flat(node).map(function (n) { return textOf(n) }).join(' | ') }
+function nodesOf(tree, pred) { return flat(tree).filter(pred) }
+function byAttr(tree, attr) {
+  return nodesOf(tree, function (n) { return n && n.props && n.props[attr] != null })[0] || null
+}
+function byText(tree, text) {
+  return nodesOf(tree, function (n) {
+    return n && (n.type === 'button' || n.type === 'div' || n.type === 'span') && textOf(n).trim() === text
+  })[0] || null
+}
+function hasText(tree, needle) { return allText(tree).indexOf(needle) >= 0 }
+function reqOf(env, suffix) {
+  return env.rec.requests.filter(function (r) { return r.url.split('?')[0].slice(-suffix.length) === suffix })
+}
+function lastReq(env, suffix) {
+  const list = reqOf(env, suffix)
+  return list.length ? list[list.length - 1] : null
+}
+
+/* ── 假时钟（保存防抖 / 下载回收都走它）── */
+function makeClock() {
+  let t = 0
+  let seq = 1
+  let timers = []
+  return {
+    now: function () { return t },
+    setTimeout: function (fn, ms) {
+      const h = { id: seq++, at: t + Math.max(0, ms || 0), fn: fn }
+      timers.push(h)
+      return h.id
+    },
+    clearTimeout: function (id) { timers = timers.filter(function (x) { return x.id !== id }) },
+    pending: function () { return timers.length },
+    tick: async function (ms) {
+      t += Math.max(0, ms || 0)
+      for (let guard = 0; guard < 50; guard++) {
+        const due = timers.filter(function (x) { return x.at <= t })
+        if (!due.length) break
+        timers = timers.filter(function (x) { return x.at > t })
+        due.sort(function (a, b) { return a.at - b.at })
+        for (const h of due) { try { h.fn() } catch (_) {} }
+        await tick(3)
+      }
+    },
+  }
+}
+
+/* ── 假 React：状态/引用/effect 都按 hook 调用顺序登记 ── */
+function makeReactRuntime() {
+  const states = []
+  const refs = []
+  const effects = []
+  const pending = []
+  let si = 0
+  let ri = 0
+  let ei = 0
+  const React = {
+    useState: function (init) {
+      const i = si++
+      if (!(i in states)) states[i] = (typeof init === 'function') ? init() : init
+      return [states[i], function (v) {
+        states[i] = (typeof v === 'function') ? v(states[i]) : v
+      }]
+    },
+    useRef: function (init) {
+      const i = ri++
+      if (!(i in refs)) refs[i] = { current: init }
+      return refs[i]
+    },
+    useEffect: function (fn, deps) {
+      const i = ei++
+      pending.push({ i: i, fn: fn, deps: deps })
+    },
+  }
+  function runPending() {
+    const list = pending.splice(0)
+    for (const p of list) {
+      const prev = effects[p.i]
+      let changed = !prev
+      if (prev && Array.isArray(p.deps) && Array.isArray(prev.deps)) {
+        changed = p.deps.length !== prev.deps.length ||
+          p.deps.some(function (d, k) { return d !== prev.deps[k] })
+      } else if (prev) changed = true
+      if (!changed) continue
+      if (prev && typeof prev.cleanup === 'function') { try { prev.cleanup() } catch (_) {} }
+      const cleanup = p.fn()
+      effects[p.i] = { deps: p.deps, cleanup: (typeof cleanup === 'function') ? cleanup : null }
+    }
+  }
+  return {
+    React: React,
+    render: function (comp) {
+      si = 0; ri = 0; ei = 0
+      const tree = comp()
+      runPending()
+      return tree
+    },
+    cleanupAll: function () {
+      for (const e of effects) { if (e && typeof e.cleanup === 'function') { try { e.cleanup() } catch (_) {} } }
+      effects.length = 0
+    },
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   二、假环境：window / document / fetch / v2 视图句柄
+   ══════════════════════════════════════════════════════════════════════ */
+function pageOf(id, name, text, extra) {
+  const page = {
+    version: 2, id: id, name: name, size: null, platform: null, paper: 'light', notes: [],
+    root: { type: 'col', id: 'root', children: [{ type: 'text', id: 't1', text: text || ('内容 ' + id) }] },
+  }
+  return Object.assign(page, extra || {})
+}
+
+function makeEnv(opt) {
+  opt = opt || {}
+  const clock = makeClock()
+  const rec = {
+    requests: [],
+    patches: [],
+    replaces: [],
+    creates: [],
+    renames: [],
+    deletes: [],
+    reorders: [],
+    projects: [],
+    downloads: [],
+    blobs: {},
+    events: [],
+    registered: null,
+    registeredCards: 0,
+    mounts: [],
+  }
+  const projectList = (opt.projects || [
+    { id: 'pj-1', name: 'pj-a', size: [400, 900], platform: 'web', pages: 2, updatedAt: 't' },
+    { id: 'pj-2', name: 'pj-b', size: [768, 1024], platform: 'ios', pages: 1, updatedAt: 't' },
+  ]).map(function (p) { return Object.assign({}, p) })
+  const pagesByProject = opt.pagesByProject || {
+    'pj-a': [
+      { id: 'p-1', name: '首页', size: null, platform: null, paper: 'light', rev: 'r1' },
+      { id: 'p-2', name: '设置', size: [1200, 900], platform: 'web', paper: 'dark', rev: 'r2' },
+    ],
+    'pj-b': [
+      { id: 'p-3', name: 'B 页', size: null, platform: null, paper: 'light', rev: 'r3' },
+    ],
+  }
+  const pagesData = opt.pagesData || {
+    'p-1': pageOf('p-1', '首页', '服务器内容'),
+    'p-2': pageOf('p-2', '设置', '设置内容', { size: [1200, 900], platform: 'web', paper: 'dark' }),
+    'p-3': pageOf('p-3', 'B 页', 'B 内容'),
+  }
+  const revs = {}
+  Object.keys(pagesByProject).forEach(function (pj) {
+    (pagesByProject[pj] || []).forEach(function (p) { revs[p.id] = p.rev || 'r0' })
+  })
+
+  const hostEl = {
+    tagName: 'DIV', innerHTML: '',
+    appendChild: function () {}, removeChild: function () {}, remove: function () {},
+    setAttribute: function () {}, getAttribute: function () { return null },
+    addEventListener: function () {}, removeEventListener: function () {},
+    querySelector: function () { return null }, querySelectorAll: function () { return [] },
+    getBoundingClientRect: function () { return { top: 0, left: 0, width: 800, height: 600 } },
+    clientWidth: 800, clientHeight: 600, style: {},
+  }
+
+  const blobSeq = { n: 0 }
+  const win = {
+    addEventListener: function (t) { rec.events.push(['add', t]) },
+    removeEventListener: function (t) { rec.events.push(['remove', t]) },
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    __ccvFeatures: { views: {} },
+    __v2Mount: function (el, opts) {
+      const handle = {
+        el: el, opts: opts || {}, refreshCalls: [], destroyCount: 0,
+        refresh: function (p) { this.refreshCalls.push(p) },
+        destroy: function () { this.destroyCount++ },
+        getPage: function () { return this.opts.page },
+        setZoom: function () {},
+      }
+      rec.mounts.push(handle)
+      return handle
+    },
+  }
+  win.Blob = function (parts) { this._text = (parts || []).join('') }
+  win.URL = {
+    createObjectURL: function (b) {
+      const u = 'blob:mock-' + (++blobSeq.n)
+      rec.blobs[u] = b && b._text != null ? b._text : ''
+      return u
+    },
+    revokeObjectURL: function () {},
+  }
+
+  // 假 v1 视图：只要被渲染，就留下 data-v1 标记（回落断言用它）
+  const v1 = function CcvUiCanvasV1Stub() { return { type: 'div', props: { 'data-v1': '' }, children: ['v1 视图'] } }
+  win.__ccvFeatures.views.ui = v1
+
+  const documentStub = {
+    createElement: function (tag) {
+      const a = {
+        tagName: String(tag).toUpperCase(), attrs: {}, clicked: false,
+        setAttribute: function (k, v) { a.attrs[k] = String(v) },
+      }
+      a.click = function () {
+        a.clicked = true
+        rec.downloads.push({ filename: a.download || a.attrs.download, href: a.href || a.attrs.href })
+      }
+      return a
+    },
+    body: { appendChild: function () {} },
+  }
+
+  function jsonRes(status, body) {
+    const text = (typeof body === 'string') ? body : JSON.stringify(body)
+    return Promise.resolve({
+      ok: status >= 200 && status < 300,
+      status: status,
+      text: function () { return Promise.resolve(text) },
+      json: function () { return Promise.resolve(typeof body === 'string' ? JSON.parse(body) : body) },
+    })
+  }
+
+  let patchSeq = 0
+  function nextPatchRev() { return 'rev-' + (++patchSeq) }
+
+  function findPageMeta(project, id) {
+    const list = pagesByProject[project] || []
+    for (const p of list) if (p.id === id) return p
+    return null
+  }
+
+  function fetchStub(url, o) {
+    const u = String(url)
+    const method = String((o && o.method) || 'GET').toUpperCase()
+    const body = (function () { try { return o && o.body ? JSON.parse(o.body) : null } catch (_) { return null } })()
+    rec.requests.push({ url: u, method: method, body: body })
+
+    // 模块源码（按契约从两个路由加载；真实浏览器里由宿主发）
+    if (u.indexOf('/api/canvas/ui/ui-canvas.js') === 0) {
+      if (opt.rendererSource) return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(opt.rendererSource) } })
+      return Promise.resolve({
+        ok: true, status: 200,
+        text: function () {
+          return Promise.resolve('window.__ccvUi = { renderScreen: function (spec) { return { ok: true, html: '
+            + '"<div data-rendered=\\"" + String(spec.screen) + "\\" style=\\"color:var(--dsw-alias-label-primary,#1c1f23)\\">" + String(spec.screen) + "</div>" } } };')
+        },
+      })
+    }
+    if (u.indexOf('/api/canvas/ui/ui-view2.js') === 0) {
+      if (opt.view2Source) return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(opt.view2Source) } })
+      const ver = opt.view2Version || 'v2-2026-11-25'
+      const src = 'window.__ccvUi2 = { VIEW2_VERSION: ' + JSON.stringify(ver)
+        + ', mount: function (el, opts) { return window.__v2Mount(el, opts) },'
+        + ' destroy: function () {}, refresh: function () {} };'
+      return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(src) } })
+    }
+
+    // 探活
+    if (u.indexOf('/api/canvas/ui/v2/ping') === 0) {
+      if (typeof opt.ping === 'function') return opt.ping()
+      return jsonRes(200, { ok: true, version: 2 })
+    }
+
+    // 项目列表
+    if (u.indexOf('/api/canvas/ui/v2/projects') >= 0) {
+      rec.projects.push(true)
+      return jsonRes(200, { ok: true, projects: projectList.slice() })
+    }
+    // 新建项目
+    if (/\/api\/canvas\/ui\/v2\/project$/.test(u.split('?')[0]) && method === 'POST') {
+      const r = (typeof opt.projectResponse === 'function')
+        ? opt.projectResponse(body)
+        : { status: 200, json: { ok: true, project: { name: body && body.name, size: body && body.size, platform: body && body.platform } } }
+      if (r && r.json && r.json.ok) {
+        projectList.push({
+          id: 'pj-new', name: r.json.project.name, size: r.json.project.size,
+          platform: r.json.project.platform, pages: 0, updatedAt: 't',
+        })
+        pagesByProject[r.json.project.name] = []
+      }
+      return jsonRes((r && r.status) || 200, (r && r.json) || {})
+    }
+    // 页面清单
+    if (/\/api\/canvas\/ui\/v2\/pages$/.test(u.split('?')[0]) && method === 'POST') {
+      const pj = body && body.project
+      return jsonRes(200, { ok: true, project: pj, pages: (pagesByProject[pj] || []).slice() })
+    }
+    // 整页读取（409 之后也走这里拉最新）
+    if (/\/api\/canvas\/ui\/v2\/page\/get$/.test(u.split('?')[0]) && method === 'POST') {
+      const id = body && body.id
+      const page = pagesData[id]
+      if (!page) return jsonRes(404, { ok: false, error: '页面不存在' })
+      return jsonRes(200, { ok: true, page: page, rev: revs[id] || 'r0' })
+    }
+    // 写盘：patch / replace
+    if (/\/api\/canvas\/ui\/v2\/page\/(patch|replace)$/.test(u.split('?')[0]) && method === 'POST') {
+      const isReplace = /replace$/.test(u.split('?')[0])
+      if (isReplace) rec.replaces.push(body)
+      else rec.patches.push(body)
+      const r = isReplace
+        ? ((typeof opt.replaceResponse === 'function') ? opt.replaceResponse(body, env) : { status: 200, json: { ok: true, rev: nextPatchRev() } })
+        : ((typeof opt.patchResponse === 'function') ? opt.patchResponse(body, env) : { status: 200, json: { ok: true, rev: nextPatchRev() } })
+      if (r && r.status === 200 && r.json && r.json.ok && r.json.rev) revs[body.id] = r.json.rev
+      return jsonRes((r && r.status) || 200, (r && r.json) || {})
+    }
+    // 建页
+    if (/\/api\/canvas\/ui\/v2\/page\/create$/.test(u.split('?')[0]) && method === 'POST') {
+      rec.creates.push(body)
+      const pj = body && body.project
+      const id = (opt.newPageId || 'p-9')
+      const page = pageOf(id, '页面 1', '新页面')
+      pagesData[id] = page
+      revs[id] = 'rc1'
+      pagesByProject[pj] = (pagesByProject[pj] || []).concat([{ id: id, name: page.name, size: null, platform: null, paper: 'light', rev: 'rc1' }])
+      return jsonRes(200, { ok: true, page: page, rev: 'rc1' })
+    }
+    // 改名
+    if (/\/api\/canvas\/ui\/v2\/page\/rename$/.test(u.split('?')[0]) && method === 'POST') {
+      rec.renames.push(body)
+      const meta = findPageMeta(body.project, body.id)
+      if (meta) meta.name = body.name
+      if (pagesData[body.id]) pagesData[body.id].name = body.name
+      return jsonRes(200, { ok: true, id: body.id, name: body.name, rev: 'rn1' })
+    }
+    // 删除
+    if (/\/api\/canvas\/ui\/v2\/page\/delete$/.test(u.split('?')[0]) && method === 'POST') {
+      rec.deletes.push(body)
+      pagesByProject[body.project] = (pagesByProject[body.project] || []).filter(function (p) { return p.id !== body.id })
+      delete pagesData[body.id]
+      return jsonRes(200, { ok: true, id: body.id, deleted: true })
+    }
+    // 排序
+    if (/\/api\/canvas\/ui\/v2\/page\/reorder$/.test(u.split('?')[0]) && method === 'POST') {
+      rec.reorders.push(body)
+      const byId = {}
+      ;(pagesByProject[body.project] || []).forEach(function (p) { byId[p.id] = p })
+      pagesByProject[body.project] = (body.order || []).map(function (id) { return byId[id] }).filter(Boolean)
+      return jsonRes(200, { ok: true, order: body.order, rev: 'ro1' })
+    }
+    // 导出
+    if (u.indexOf('/api/canvas/ui/v2/export') >= 0) {
+      const format = (function () { const m = /[?&]format=([^&]*)/.exec(u); return m ? m[1] : 'json' })()
+      const pj = (function () { const m = /[?&]project=([^&]*)/.exec(u); return m ? decodeURIComponent(m[1]) : '' })()
+      if (format === 'json') {
+        const bundle = {
+          version: 2,
+          project: { name: pj, size: [400, 900], platform: 'web' },
+          pages: (pagesByProject[pj] || []).map(function (p) { return pagesData[p.id] }),
+        }
+        return jsonRes(200, JSON.stringify(bundle))
+      }
+      const pages = (pagesByProject[pj] || []).map(function (p) {
+        return {
+          id: p.id, name: p.name,
+          size: p.size == null ? [400, 900] : p.size,
+          paper: p.paper, html: null, spec: pagesData[p.id],
+        }
+      })
+      return jsonRes(200, {
+        ok: true, format: 'html',
+        project: { name: pj, size: [400, 900], platform: 'web' },
+        pages: pages,
+      })
+    }
+    return jsonRes(404, { ok: false, error: '测试桩没实现：' + u })
+  }
+
+  function h(tag, props) {
+    const p = Object.assign({}, props || {})
+    if (p.ref && typeof p.ref === 'object') p.ref.current = hostEl
+    return { type: tag, props: p, children: Array.prototype.slice.call(arguments, 2) }
+  }
+
+  const rt = makeReactRuntime()
+  const env = {
+    clock: clock,
+    rec: rec,
+    win: win,
+    document: documentStub,
+    hostEl: hostEl,
+    rt: rt,
+    h: h,
+    fetch: fetchStub,
+    v1: v1,
+    projectList: projectList,
+    pagesByProject: pagesByProject,
+    pagesData: pagesData,
+    revs: revs,
+    api: null,
+    comp: null,
+    tree: null,
+  }
+  env.render = function () { env.tree = rt.render(env.comp); return env.tree }
+  env.lastMount = function () { return rec.mounts[rec.mounts.length - 1] || null }
+  env.load = function () {
+    const tail = '\n; return {' + WANT.map(function (n) {
+      return n + ': (typeof ' + n + ' === "function" ? ' + n + ' : null)'
+    }).join(', ') + '}'
+    const fn = new Function(
+      'window', 'document', 'React', 'h', 'ccvLog', 'ccvRegisterFeature', 'fetch',
+      SRC + tail
+    )
+    env.api = fn(
+      win, documentStub, rt.React, h,
+      function () {},
+      function (def) {
+        rec.registered = def || null
+        if (def && def.id === 'ui' && def.view) {
+          win.__ccvFeatures.views.ui = def.view
+          if (def.card) rec.registeredCards++
+        }
+      },
+      fetchStub
+    )
+    return env.api
+  }
+  return env
+}
+
+/* 切页/异步之后让 promise 链跑完再重绘 */
+async function settle(env, n, ms) {
+  global.window = env.win
+  await tick(n || 20)
+  if (ms != null) { await env.clock.tick(ms); await tick(8) }
+  env.render()
+  return env.tree
+}
+
+async function bootInner(opt) {
+  const env = makeEnv(opt)
+  const api = env.load()
+  if (!api || !api.CcvUiCanvasV2View) throw new Error('客户端里没有 CcvUiCanvasV2View')
+  env.comp = api.CcvUiCanvasV2View
+  global.window = env.win
+  env.render()
+  await settle(env, 24)
+  return env
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   三、用例
+   ══════════════════════════════════════════════════════════════════════ */
+async function main() {
+  /* ── ① ping 失败 → 回落 v1 ─────────────────────────────────────── */
+  section('① /v2/ping 失败 → 回落 v1（不报错）')
+  try {
+    const env = makeEnv({
+      ping: function () { return Promise.reject(new Error('Failed to fetch')) },
+    })
+    const api = env.load()
+    ok('客户端里有标签页包装组件 CcvUiCanvasTabV2', typeof api.CcvUiCanvasTabV2 === 'function')
+    const inner = api.CcvUiCanvasV2View
+    env.comp = api.CcvUiCanvasTabV2
+    global.window = env.win
+    env.render()
+    ok('探测期间给的是可读的「正在探测」文案（不是白屏）', hasText(env.tree, '正在探测'))
+    await settle(env, 16)
+    const v1Node = nodesOf(env.tree, function (n) { return n.type === env.v1 })[0]
+    ok('ping 失败 → 渲染 v1 组件', !!v1Node)
+    ok('没有渲染 v2 组件', !nodesOf(env.tree, function (n) { return n.type === inner }).length)
+    ok('界面上没有错误条（回落是正常路径，不是故障）',
+      !byAttr(env.tree, 'data-ccv-v2-error'))
+    const pingReqs = reqOf(env, '/v2/ping')
+    ok('只探活了一次', pingReqs.length === 1, '实际 ' + pingReqs.length)
+    ok('回落时没有去拉项目/页面', reqOf(env, '/v2/projects').length === 0 && reqOf(env, '/pages').length === 0)
+
+    // 反向：ping 成功 → 用 v2 组件
+    const env2 = makeEnv({})
+    const api2 = env2.load()
+    env2.comp = api2.CcvUiCanvasTabV2
+    global.window = env2.win
+    env2.render()
+    await settle(env2, 24)
+    ok('ping 成功 → 渲染 v2 组件（不是 v1）',
+      !!nodesOf(env2.tree, function (n) { return n.type === api2.CcvUiCanvasV2View }).length &&
+      !nodesOf(env2.tree, function (n) { return n.type === env2.v1 }).length)
+    ok('ping 成功后不再显示「正在探测」', !hasText(env2.tree, '正在探测'))
+    ok('注册仍然只有一张首页卡片（v2 只覆盖 view，不重复登记 card）',
+      env2.rec.registeredCards === 0, '实际新增卡片 ' + env2.rec.registeredCards)
+    env2.rt.cleanupAll()
+  } catch (e) { ok('用例 ① 不抛错', false, e && e.stack) }
+
+  /* ── ② 项目列表 + 选项目 → pages + page/get → mount ───────────── */
+  section('② 项目列表 + 选项目 → /pages + /page/get → mount 视图')
+  let base = null
+  try {
+    const env = await bootInner({})
+    base = env
+    ok('客户端导出了 CcvUiCanvasV2View', typeof env.api.CcvUiCanvasV2View === 'function')
+    ok('状态行有项目名和页面数', hasText(env.tree, '项目「pj-a」') && hasText(env.tree, '2 个页面'), allText(env.tree).slice(0, 200))
+    const sel = byAttr(env.tree, 'data-ccv-v2-project')
+    ok('顶部项目下拉存在', !!sel)
+    const opts = sel ? nodesOf(sel, function (n) { return n.type === 'option' }) : []
+    ok('下拉里有 2 个项目', opts.length === 2, '实际 ' + opts.length)
+    ok('首屏默认选中第一个项目', sel && sel.props.value === 'pj-a', sel && sel.props.value)
+    ok('模块按契约顺序加载：先 ui-canvas.js 再 ui-view2.js',
+      (function () {
+        const a = env.rec.requests.findIndex(function (r) { return r.url.indexOf('/api/canvas/ui/ui-canvas.js') === 0 })
+        const b = env.rec.requests.findIndex(function (r) { return r.url.indexOf('/api/canvas/ui/ui-view2.js') === 0 })
+        return a >= 0 && b > a
+      })())
+    ok('v2 视图模块请求带了期望版本参数 v=v2-2026-11-25',
+      !!env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 && r.url.indexOf('v=v2-2026-11-25') >= 0 }))
+
+    const m = env.lastMount()
+    ok('挂载了视图', !!m && m.el === env.hostEl)
+    ok('mount 传 project.name = pj-a', m && m.opts.project && m.opts.project.name === 'pj-a')
+    ok('mount 传 project.size = [400,900]', m && JSON.stringify(m.opts.project.size) === '[400,900]')
+    ok('mount 传 pages 列表（2 页）', m && Array.isArray(m.opts.pages) && m.opts.pages.length === 2)
+    ok('mount 传的 page.size 已折算成实际值 [400,900]（null 继承项目，视图不折算）',
+      m && JSON.stringify(m.opts.page.size) === '[400,900]', m && JSON.stringify(m.opts.page.size))
+    ok('mount 传的 page.platform 已折算成 web', m && m.opts.page.platform === 'web')
+    ok('mount 传的 page.root 原样带过去', m && m.opts.page.root && m.opts.page.root.type === 'col')
+    const cbNames = ['onPatch', 'onReplace', 'onNavigate', 'onCreatePage', 'onRenamePage',
+      'onDeletePage', 'onReorderPages', 'onExport', 'onDirtyChange']
+    ok('mount 传了全部 9 个回调', m && cbNames.every(function (k) { return typeof m.opts.callbacks[k] === 'function' }),
+      m ? cbNames.filter(function (k) { return typeof m.opts.callbacks[k] !== 'function' }).join(',') : 'no mount')
+
+    // 选第二个项目
+    sel.props.onChange({ target: { value: 'pj-b' } })
+    await settle(env, 24)
+    const pagesReq = lastReq(env, '/v2/pages')
+    eq(pagesReq && pagesReq.body, { project: 'pj-b' }, '切项目后 POST /v2/pages 体 = {project:pj-b}')
+    const getReq = lastReq(env, '/v2/page/get')
+    eq(getReq && getReq.body, { project: 'pj-b', id: 'p-3' }, '切项目后 POST /v2/page/get 取第一页')
+    const m2 = env.lastMount()
+    ok('新项目重新挂载了视图', m2 && m2 !== m)
+    ok('新项目的 pages 已传给视图（1 页）', m2 && m2.opts.pages.length === 1 && m2.opts.pages[0].id === 'p-3')
+    ok('pj-b 的页面尺寸继承项目 [768,1024]', m2 && JSON.stringify(m2.opts.page.size) === '[768,1024]')
+    ok('pj-b 的平台继承项目 ios', m2 && m2.opts.page.platform === 'ios')
+    ok('状态行跟着切到 pj-b', hasText(env.tree, '项目「pj-b」'))
+  } catch (e) { ok('用例 ② 不抛错', false, e && e.stack) }
+  if (base) base.rt.cleanupAll()
+
+  /* ── ③ 新建项目内联表单：平板 768×1024 ─────────────────────────── */
+  section('③ 新建项目内联表单：选平板 → POST /v2/project 体 = {name,size:[768,1024],platform}')
+  try {
+    const env = await bootInner({})
+    byAttr(env.tree, 'data-ccv-v2-project-new').props.onClick()
+    env.render()
+    ok('点「＋ 新建项目…」出现内联表单（不是 prompt）', !!byAttr(env.tree, 'data-ccv-v2-project-form'))
+    byAttr(env.tree, 'data-ccv-v2-project-name').props.onChange({ target: { value: '新项目' } })
+    env.render()
+    const sizeSel = byAttr(env.tree, 'data-ccv-v2-project-size')
+    ok('表单里有尺寸选择（手机/平板/网页/自定义）',
+      !!sizeSel && nodesOf(sizeSel, function (n) { return n.type === 'option' }).length === 4)
+    sizeSel.props.onChange({ target: { value: 'tablet' } })
+    env.render()
+    byAttr(env.tree, 'data-ccv-v2-project-create').props.onClick()
+    await settle(env, 24)
+    const projectReq = env.rec.requests.find(function (r) {
+      return /\/api\/canvas\/ui\/v2\/project$/.test(r.url.split('?')[0])
+    })
+    eq(projectReq && projectReq.body, { name: '新项目', size: [768, 1024], platform: 'web' },
+      'POST /v2/project 体 = {name,size:[768,1024],platform}')
+    ok('创建成功后自动选中新项目', hasText(env.tree, '项目「新项目」'), allText(env.tree).slice(0, 160))
+    ok('新项目没有页面 → 显示空态', hasText(env.tree, '还没有页面'))
+    ok('空态里有「＋ 页面」按钮', !!byAttr(env.tree, 'data-ccv-v2-page-create'))
+    ok('切到新项目后立刻拉了页面清单',
+      !!env.rec.requests.find(function (r) { return r.url.indexOf('/v2/pages') >= 0 && r.body && r.body.project === '新项目' }))
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ③ 不抛错', false, e && e.stack) }
+
+  /* ── ④ onPatch 防抖 + baseRev 接力 ─────────────────────────────── */
+  section('④ onPatch 300ms 防抖 + 单飞；回包 rev 成为下一笔 baseRev')
+  try {
+    const env = await bootInner({})
+    const cb = env.lastMount().opts.callbacks
+    cb.onPatch([{ path: 'root.children[0].text', value: '甲' }])
+    await env.clock.tick(200)
+    ok('改动后 200ms 内没发请求（防抖生效）', env.rec.patches.length === 0, '实际 ' + env.rec.patches.length)
+    ok('有未保存改动时挂上了 beforeunload', env.rec.events.some(function (e) { return e[0] === 'add' && e[1] === 'beforeunload' }))
+    await env.clock.tick(150)
+    await tick(10)
+    ok('300ms 后发出 1 次 patch', env.rec.patches.length === 1, '实际 ' + env.rec.patches.length)
+    const first = env.rec.patches[0]
+    eq(first && first.ops, [{ path: 'root.children[0].text', value: '甲' }], 'patch body.ops 正确')
+    ok('patch body 带 project/id', first && first.project === 'pj-a' && first.id === 'p-1')
+    ok('第一笔带上了页面首读的 rev 作 baseRev', first && first.baseRev === 'r1', first && first.baseRev)
+    trace('POST /v2/page/patch #1', first)
+
+    cb.onPatch([{ path: 'root.children[0].text', value: '乙' }])
+    await env.clock.tick(400)
+    await tick(10)
+    ok('第二次改动又只发 1 次 patch（单飞 + 防抖）', env.rec.patches.length === 2, '实际 ' + env.rec.patches.length)
+    ok('第二次 baseRev = 第一次回包的 rev（自己不再撞自己）',
+      env.rec.patches[1] && env.rec.patches[1].baseRev === 'rev-1',
+      env.rec.patches[1] && env.rec.patches[1].baseRev)
+    ok('保存成功后摘掉 beforeunload', env.rec.events.some(function (e) { return e[0] === 'remove' && e[1] === 'beforeunload' }))
+    trace('POST /v2/page/patch #2', env.rec.patches[1])
+
+    // onReplace 也带 baseRev，且 spec 原样发出去
+    const spec = {
+      id: 'p-1', name: '首页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+      root: { type: 'col', id: 'root', children: [{ type: 'text', id: 't1', text: '整页替换' }] },
+    }
+    cb.onReplace(spec)
+    await env.clock.tick(400)
+    await tick(10)
+    const rep = env.rec.replaces[0]
+    ok('onReplace → POST /v2/page/replace', !!rep)
+    ok('replace 带 baseRev（上一笔回包 rev-2）', rep && rep.baseRev === 'rev-2', rep && rep.baseRev)
+    ok('replace body.spec.root 完整', rep && rep.spec && rep.spec.root && rep.spec.root.children[0].text === '整页替换')
+    trace('POST /v2/page/replace', rep)
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ④ 不抛错', false, e && e.stack) }
+
+  /* ── ⑤ 409 → 刷新 + 提示 + 重试我的改动 ────────────────────────── */
+  section('⑤ 409 → 拉最新页 + view.refresh + 顶部提示（用户改动不丢）')
+  try {
+    let patchCount = 0
+    const env = await bootInner({
+      patchResponse: function (body, e) {
+        patchCount++
+        if (patchCount === 1) {
+          e.revs['p-1'] = 'r9'
+          e.pagesData['p-1'].root.children[0].text = '服务器内容'
+          return { status: 409, json: { ok: false, code: 'conflict', error: '页面已被修改', current: { rev: 'r9' } } }
+        }
+        return { status: 200, json: { ok: true, rev: 'rev-ok' } }
+      },
+    })
+    const m = env.lastMount()
+    const cb = m.opts.callbacks
+    cb.onPatch([{ path: 'root.children[0].text', value: '我的改动' }])
+    await env.clock.tick(350)
+    await settle(env, 12)
+    ok('第一笔试着写盘', env.rec.patches.length === 1)
+    trace('POST /v2/page/patch（会收到 409）', env.rec.patches[0])
+    ok('收到 409 后又拉了最新页（POST /v2/page/get）',
+      env.rec.requests.filter(function (r) { return r.url.indexOf('/v2/page/get') >= 0 }).length >= 2)
+    ok('用最新页刷新了视图（handle.refresh）', m.refreshCalls.length === 1, '实际 ' + m.refreshCalls.length)
+    trace('409 之后 view.refresh(latest)', m.refreshCalls[0])
+    ok('刷新的是磁盘上的最新内容',
+      m.refreshCalls[0] && m.refreshCalls[0].root.children[0].text === '服务器内容',
+      m.refreshCalls[0] && JSON.stringify(m.refreshCalls[0].root))
+    env.render()
+    ok('DOM 上出现冲突提示「这一页已被别处改动，已刷新」', hasText(env.tree, '这一页已被别处改动，已刷新'))
+    ok('提示里有「重试我的改动」按钮', !!byAttr(env.tree, 'data-ccv-v2-retry-ops'))
+    ok('没有把 409 当成普通失败弹红条（走提示条而不是错误条）',
+      !env.tree.children.some(function (c) { return c && c.props && c.props['data-ccv-v2-error'] }))
+
+    byAttr(env.tree, 'data-ccv-v2-retry-ops').props.onClick()
+    await settle(env, 12, 50)
+    ok('重试时把用户改动叠回了最新页（视图里又能看到「我的改动」）',
+      m.refreshCalls.length === 2 && m.refreshCalls[1].root.children[0].text === '我的改动',
+      m.refreshCalls[1] && JSON.stringify(m.refreshCalls[1].root))
+    const retryPatch = env.rec.patches[env.rec.patches.length - 1]
+    trace('POST /v2/page/patch（重试我的改动）', retryPatch)
+    ok('重试的 patch 用最新 rev 当 baseRev（r9）', retryPatch && retryPatch.baseRev === 'r9', retryPatch && retryPatch.baseRev)
+    ok('重试的 patch 仍是用户的改动',
+      retryPatch && retryPatch.ops && retryPatch.ops[0] && retryPatch.ops[0].value === '我的改动')
+    env.render()
+    ok('重试后提示消失', !byAttr(env.tree, 'data-ccv-v2-notice'))
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑤ 不抛错', false, e && e.stack) }
+
+  /* ── ⑥ 页面操作：创建 / 改名 / 删除 / 排序 ─────────────────────── */
+  section('⑥ ＋页面 / 重命名 / 删除 / 排序 → 对应接口 + 重新拉列表')
+  try {
+    // 空项目 → ＋页面
+    const empty = await bootInner({
+      projects: [{ id: 'pj-e', name: 'pj-e', size: [400, 900], platform: 'web', pages: 0, updatedAt: 't' }],
+      pagesByProject: { 'pj-e': [] },
+      pagesData: {},
+    })
+    ok('空项目显示「还没有页面」', hasText(empty.tree, '还没有页面'))
+    byAttr(empty.tree, 'data-ccv-v2-page-create').props.onClick()
+    await settle(empty, 24)
+    eq(empty.rec.creates[0], { project: 'pj-e' }, 'POST /v2/page/create 体 = {project}')
+    ok('建页后重新拉了页面清单', !!lastReq(empty, '/v2/pages'))
+    ok('建页后读取了新页并挂载视图', !!lastReq(empty, '/v2/page/get') && !!empty.lastMount())
+    ok('建页后不再显示空态', !hasText(empty.tree, '还没有页面'))
+    empty.rt.cleanupAll()
+
+    // 已有项目：改名 / 删除 / 排序
+    const env = await bootInner({})
+    const cb = env.lastMount().opts.callbacks
+    cb.onRenamePage('p-1', '首页改')
+    await settle(env, 24)
+    eq(lastReq(env, '/v2/page/rename').body, { project: 'pj-a', id: 'p-1', name: '首页改' },
+      'POST /v2/page/rename 体正确')
+    ok('改名后重新拉了页面清单', reqOf(env, '/v2/pages').length >= 2)
+    ok('改名后重新读取并挂载了当前页',
+      reqOf(env, '/v2/page/get').length >= 2 && lastReq(env, '/v2/page/get').body.id === 'p-1')
+
+    cb.onDeletePage('p-2')
+    await settle(env, 24)
+    eq(lastReq(env, '/v2/page/delete').body, { project: 'pj-a', id: 'p-2' }, 'POST /v2/page/delete 体正确')
+    ok('删除后重新拉了页面清单',
+      !!env.rec.requests.find(function (r) { return r.url.indexOf('/v2/pages') >= 0 && JSON.stringify(r.body) === JSON.stringify({ project: 'pj-a' }) }))
+
+    cb.onReorderPages(['p-1'])
+    await settle(env, 24)
+    eq(lastReq(env, '/v2/page/reorder').body, { project: 'pj-a', order: ['p-1'] }, 'POST /v2/page/reorder 体正确')
+    ok('排序后视图仍在（页面没丢）', hasText(env.tree, '项目「pj-a」'))
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑥ 不抛错', false, e && e.stack) }
+
+  /* ── ⑦ 导出 JSON / HTML ────────────────────────────────────────── */
+  section('⑦ 导出 JSON/HTML：请求正确；HTML section 数 = 项目页数')
+  try {
+    const env = await bootInner({})
+    const cb = env.lastMount().opts.callbacks
+    cb.onExport('json')
+    await settle(env, 12, 1100)
+    const jsonReq = env.rec.requests.find(function (r) {
+      return r.url.indexOf('/v2/export') >= 0 && r.url.indexOf('format=json') >= 0
+    })
+    ok('JSON 导出请求带 project + format=json',
+      !!jsonReq && jsonReq.url.indexOf('project=pj-a') >= 0 && jsonReq.url.indexOf('format=json') >= 0,
+      jsonReq && jsonReq.url)
+    const d1 = env.rec.downloads[env.rec.downloads.length - 1]
+    eq(d1 && d1.filename, 'ui-pj-a.json', 'JSON 下载文件名 = ui-pj-a.json')
+    const jsonText = env.rec.blobs[d1 && d1.href] || ''
+    ok('JSON 下载内容是可解析的项目 bundle',
+      (function () { try { const j = JSON.parse(jsonText); return j.pages.length === 2 } catch (_) { return false } })(),
+      String(jsonText).slice(0, 120))
+
+    cb.onExport('html')
+    await settle(env, 12, 1100)
+    const htmlReq = env.rec.requests.find(function (r) {
+      return r.url.indexOf('/v2/export') >= 0 && r.url.indexOf('format=html') >= 0
+    })
+    ok('HTML 导出请求带 project + format=html',
+      !!htmlReq && htmlReq.url.indexOf('project=pj-a') >= 0 && htmlReq.url.indexOf('format=html') >= 0,
+      htmlReq && htmlReq.url)
+    const d2 = env.rec.downloads[env.rec.downloads.length - 1]
+    eq(d2 && d2.filename, 'ui-pj-a.html', 'HTML 下载文件名 = ui-pj-a.html')
+    const htmlText = env.rec.blobs[d2 && d2.href] || ''
+    const sections = (htmlText.match(/<section class="page"/g) || []).length
+    eq(sections, 2, 'HTML 里 section 数 = 项目页数（2）')
+    ok('HTML 里有每页的名字（首页/设置）', htmlText.indexOf('首页') >= 0 && htmlText.indexOf('设置') >= 0)
+    ok('HTML 顶部有页面切换 nav（2 个按钮）',
+      (htmlText.match(/data-goto="page-\d"/g) || []).length === 2)
+    ok('HTML 里的渲染结果来自 renderScreen（含 data-rendered 标记）', htmlText.indexOf('data-rendered') >= 0)
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑦ 不抛错', false, e && e.stack) }
+
+  /* ── ⑧ 没有改动就不发写请求 ────────────────────────────────────── */
+  section('⑧ 没有未保存改动时绝不发写请求')
+  try {
+    const env = await bootInner({})
+    const before = env.rec.requests.length
+    await env.clock.tick(2000)
+    await tick(12)
+    env.render()
+    const writes = env.rec.requests.filter(function (r) {
+      return /\/page\/(patch|replace|create|rename|delete|reorder)(\?|$)/.test(r.url)
+    })
+    eq(writes.length, 0, '2 秒内没有任何写请求')
+    ok('没有改动时没挂 beforeunload',
+      !env.rec.events.some(function (e) { return e[0] === 'add' && e[1] === 'beforeunload' }))
+    const cb = env.lastMount().opts.callbacks
+    cb.onDirtyChange(false)
+    await env.clock.tick(1000)
+    await tick(10)
+    ok('onDirtyChange(false) 也不触发任何请求', env.rec.requests.length === before, '多了 ' + (env.rec.requests.length - before))
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑧ 不抛错', false, e && e.stack) }
+
+  /* ── ⑨ 版本不符要看得见（不静默）──────────────────────────────── */
+  section('⑨ 视图版本不符 → 可读错误（不许静默）')
+  try {
+    const env = makeEnv({ view2Version: 'v2-1999-01-01' })
+    env.load()
+    env.comp = env.api.CcvUiCanvasV2View
+    global.window = env.win
+    env.render()
+    await settle(env, 24)
+    ok('版本不符时界面显示可读错误', hasText(env.tree, 'v2 视图版本不符') && hasText(env.tree, 'v2-2026-11-25'),
+      allText(env.tree).slice(0, 240))
+    ok('版本不符不会去拉项目数据（停在错误态）', reqOf(env, '/v2/projects').length === 0)
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑨ 不抛错', false, e && e.stack) }
+
+  /* ── ⑩ 纯函数单测：折算 / 导出 / ops 叠回 ─────────────────────── */
+  section('⑩ 纯函数：page 折算、导出 HTML、409 后 ops 叠回')
+  try {
+    const env = makeEnv({})
+    const api = env.load()
+    if (api && api.ccvUi2FoldPage) {
+      const f1 = api.ccvUi2FoldPage({ id: 'x', name: 'x', size: null, platform: null }, { size: [400, 900], platform: 'ios' })
+      ok('size=null → 继承项目尺寸', JSON.stringify(f1.size) === '[400,900]')
+      ok('platform=null → 继承项目平台', f1.platform === 'ios')
+      const f2 = api.ccvUi2FoldPage({ id: 'y', name: 'y', size: [1200, 900], platform: 'web' }, { size: [400, 900], platform: 'ios' })
+      ok('页面自己的 size/platform 覆盖项目', JSON.stringify(f2.size) === '[1200,900]' && f2.platform === 'web')
+      const f3 = api.ccvUi2FoldPage({ id: 'z', name: 'z', paper: 'dark' }, { size: 'bad' })
+      ok('坏的项目尺寸回落到 [400,900]', JSON.stringify(f3.size) === '[400,900]' && f3.paper === 'dark')
+    } else ok('ccvUi2FoldPage 存在', false)
+
+    if (api && api.ccvUi2ApplyOps) {
+      const page = { id: 'p', root: { type: 'col', children: [{ type: 'text', text: '旧' }] } }
+      const r = api.ccvUi2ApplyOps(page, [
+        { path: 'root.children[0].text', value: '新' },
+        { path: 'root.children[0].hidden', value: true },
+      ])
+      ok('ops 按路径写进页面副本', r.ok && r.spec.root.children[0].text === '新' && r.spec.root.children[0].hidden === true)
+      ok('不改原对象（返回新副本）', page.root.children[0].text === '旧')
+      const bad = api.ccvUi2ApplyOps(page, [{ path: 'root.children[9].text', value: 'x' }])
+      ok('非法路径 → ok:false + 明确错误', !bad.ok && String(bad.error).indexOf('路径不存在') >= 0)
+    } else ok('ccvUi2ApplyOps 存在', false)
+
+    if (api && api.ccvUi2BuildExportHtml) {
+      const fakeUi = { renderScreen: function (spec) { return { ok: true, html: '<div>' + spec.screen + '</div>' } } }
+      const html = api.ccvUi2BuildExportHtml(fakeUi, { name: 'P', size: [400, 900] }, [
+        { name: '一', spec: { name: '一', root: { type: 'col', children: [] } } },
+        { name: '二', spec: { name: '二', root: { type: 'col', children: [] } } },
+        { name: '三', spec: { name: '三', root: { type: 'col', children: [] } } },
+      ])
+      eq((html.match(/<section class="page"/g) || []).length, 3, '导出 HTML section 数 = 传入页数')
+      ok('导出 HTML 文件名标题含项目名', html.indexOf('<title>P</title>') >= 0)
+      ok('渲染失败的页也保留 section（页数不缩水）',
+        (function () {
+          const h2 = api.ccvUi2BuildExportHtml({ renderScreen: function () { return { ok: false, error: '炸了' } } },
+            { name: 'P' }, [{ name: '一', spec: { name: '一', root: {} } }])
+          return (h2.match(/<section class="page"/g) || []).length === 1 && h2.indexOf('这一页渲染失败') >= 0
+        })())
+    } else ok('ccvUi2BuildExportHtml 存在', false)
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑩ 不抛错', false, e && e.stack) }
+
+  console.log('\n' + '─'.repeat(36))
+  console.log('  UI 话布 v2 客户端：' + pass + ' 通过 / ' + fail + ' 失败')
+  process.exit(fail ? 1 : 0)
+}
+
+main().catch(function (e) {
+  console.log('\n✗ 测试自身崩了：' + (e && (e.stack || e.message)))
+  process.exit(1)
+})
