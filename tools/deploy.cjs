@@ -61,6 +61,8 @@ const FILES = [
   // UI 话布（2026-11-06）：与话布文档模块分开 ✓ 部署时自动建 lib/ui 目录 ✓
   'lib/ui/ui-canvas.js',
   'lib/ui/ui-view.js',
+  // v2 视图（2026-11-25）：漏了它 → /api/canvas/ui/ui-view2.js 会 500，面板直接报"载入失败" ✗
+  'lib/ui/ui-view2.js',
   'lib/ui/ui-page.html',
   'lib/doc-model.js',
   // 纯逻辑共享层（2026-10-26 重构 P1）：可被 Node 直接测试 ✓ 浏览器由侧模块引导加载 ✓
