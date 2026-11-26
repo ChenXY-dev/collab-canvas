@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>UI 话布 · 新版界面草图</title>
+<style>
+  :root{
+    --bg:#f4f6f8; --panel:#ffffff; --line:#e4e8ee; --ink:#15171a; --ink2:#5b6472; --ink3:#8b94a3;
+    --brand:#2f6bff; --brand-ink:#fff; --paper:#fff; --sel:#2f6bff; --hover:#f2f6ff;
+    --ok:#1a7f37; --warn:#b45309;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+  .app{display:grid;grid-template-rows:44px 1fr;height:100%}
+
+  /* ── 顶栏：一行，只放"项目/页面/缩放"三组 ── */
+  .top{display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--panel);
+    border-bottom:1px solid var(--line)}
+  .brand{font-weight:600;font-size:13.5px}
+  .proj{display:flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);
+    border-radius:8px;color:var(--ink2)}
+  .proj b{color:var(--ink);font-weight:600}
+  .btn{height:26px;padding:0 10px;border:1px solid var(--line);background:#fff;border-radius:7px;
+    font-size:12px;color:var(--ink);cursor:default;display:inline-flex;align-items:center;gap:4px}
+  .btn.primary{background:var(--brand);border-color:var(--brand);color:var(--brand-ink)}
+  .sp{flex:1}
+  .zoom{display:flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--line);border-radius:8px}
+  .zoom span{padding:2px 7px;border-radius:6px;font-size:12px;color:var(--ink2)}
+  .zoom span.on{background:#eef3ff;color:var(--brand);font-weight:600}
+  .save{font-size:12px;color:var(--ok);display:flex;align-items:center;gap:5px}
+  .save i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block}
+
+  /* ── 三栏 ── */
+  .main{display:grid;grid-template-columns:212px 1fr 268px;min-height:0}
+  .col{background:var(--panel);display:flex;flex-direction:column;min-height:0}
+  .col.l{border-right:1px solid var(--line)}
+  .col.r{border-left:1px solid var(--line)}
+  .hd{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;
+    font-size:11.5px;color:var(--ink3);border-bottom:1px solid var(--line)}
+  .hd b{font-size:11.5px;color:var(--ink3);font-weight:600;letter-spacing:.02em}
+
+  /* 页面列表 */
+  .pages{padding:6px}
+  .page{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;cursor:default}
+  .page.on{background:#eef3ff;color:var(--brand);font-weight:600}
+  .page .ico{width:14px;height:18px;border:1.5px solid currentColor;border-radius:3px;opacity:.55}
+  .page small{margin-left:auto;font-weight:400;color:var(--ink3);font-size:11px}
+  .pageadd{margin:2px 6px 8px;padding:5px 8px;border:1px dashed var(--line);border-radius:8px;
+    color:var(--ink3);font-size:12px;text-align:center}
+
+  /* 图层树 */
+  .tree{padding:4px 6px 10px;overflow:auto;flex:1}
+  .row{display:flex;align-items:center;gap:6px;padding:3.5px 6px;border-radius:6px;color:var(--ink2);font-size:12.5px}
+  .row.on{background:#eef3ff;color:var(--brand)}
+  .row .k{font-size:10.5px;color:var(--ink3);min-width:30px}
+  .row.on .k{color:var(--brand);opacity:.8}
+  .row .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .row.d1{padding-left:18px}.row.d2{padding-left:32px}.row.d3{padding-left:46px}
+
+  /* 画布 */
+  .stage{position:relative;overflow:auto;padding:22px;
+    background:
+      linear-gradient(#eef1f5 1px,transparent 1px) 0 0/100% 28px,
+      linear-gradient(90deg,#eef1f5 1px,transparent 1px) 0 0/28px 100%,
+      var(--bg)}
+  .cap{display:flex;align-items:center;gap:8px;color:var(--ink3);font-size:11.5px;margin:0 0 6px 2px}
+  .paper{width:360px;background:var(--paper);border:1px solid #e6e9ee;border-radius:6px;
+    box-shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.06);padding:18px}
+  .paper h3{margin:0 0 2px;font-size:19px}
+  .paper .sub{color:#6b7480;font-size:12px;margin-bottom:14px}
+  .lab{font-size:11.5px;color:#8b94a3;margin:10px 0 4px}
+  .inp{height:30px;border:1px solid #dfe3ea;border-radius:7px;display:flex;align-items:center;
+    padding:0 9px;color:#9aa3ae;font-size:12px;background:#fff}
+  .sw{display:flex;align-items:center;justify-content:space-between;padding:7px 0;font-size:12.5px}
+  .sw .t{display:flex;align-items:center;gap:7px}
+  .track{width:34px;height:19px;border-radius:99px;background:#2f6bff;position:relative}
+  .track:after{content:"";position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff}
+  .cta{margin-top:16px;height:34px;border-radius:7px;background:#15171a;color:#fff;
+    display:flex;align-items:center;justify-content:center;font-size:12.5px}
+
+  /* 选中框 + 尺寸标注 + 吸附线（新版手感的关键） */
+  .sel{position:absolute;left:40px;top:288px;width:324px;height:30px;
+    outline:2px solid var(--sel);outline-offset:0;border-radius:4px}
+  .sel .tag{position:absolute;left:0;top:-19px;background:var(--sel);color:#fff;font-size:10.5px;
+    padding:1px 5px;border-radius:4px}
+  .sel .h{position:absolute;width:7px;height:7px;background:#fff;border:1.5px solid var(--sel);border-radius:2px}
+  .h1{left:-4px;top:-4px}.h2{right:-4px;top:-4px}.h3{left:-4px;bottom:-4px}.h4{right:-4px;bottom:-4px}
+  .snap{position:absolute;left:0;right:0;top:303px;border-top:1px dashed #ff5a5f}
+  .snap b{position:absolute;right:6px;top:-8px;background:#ff5a5f;color:#fff;font-size:10px;
+    padding:0 4px;border-radius:3px;font-weight:500}
+  .dim{position:absolute;left:50%;top:-26px;transform:translateX(-50%);background:#2f6bff;color:#fff;
+    font-size:10.5px;padding:1px 6px;border-radius:4px}
+
+  /* 属性栏 */
+  .props{padding:10px 12px;overflow:auto;flex:1}
+  .who{font-size:12px;color:var(--ink2);margin-bottom:10px}
+  .who b{color:var(--ink)}
+  .grp{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin-bottom:9px}
+  .grp .t{font-size:11px;color:var(--ink3);margin-bottom:6px;letter-spacing:.02em}
+  .kv{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;padding:3px 0}
+  .kv .v{color:var(--ink2)}
+  .two{display:flex;gap:6px}
+  .two .f{flex:1;height:28px;border:1px solid #dfe3ea;border-radius:7px;display:flex;align-items:center;
+    padding:0 8px;font-size:12px;color:var(--ink2);background:#fff}
+  .chips{display:flex;gap:4px;flex-wrap:wrap}
+  .chip{padding:3px 8px;border-radius:999px;border:1px solid var(--line);font-size:11.5px;color:var(--ink2)}
+  .chip.on{background:#15171a;color:#fff;border-color:#15171a}
+  .hint{font-size:11.5px;color:var(--ink3);margin-top:6px}
+  .foot{padding:7px 12px;border-top:1px solid var(--line);font-size:11.5px;color:var(--ink3);
+    display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 顶栏 -->
+  <div class="top">
+    <span class="brand">UI 话布</span>
+    <span class="proj">项目 <b>远程插件</b> ▾</span>
+    <span class="btn primary">＋ 页面</span>
+    <span class="btn">导出</span>
+    <span class="sp"></span>
+    <span class="save"><i></i>已保存 19:34</span>
+    <span class="zoom">
+      <span>25%</span><span>50%</span><span class="on">100%</span><span>200%</span>
+      <span>适应宽度</span>
+    </span>
+  </div>
+
+  <div class="main">
+    <!-- 左：页面 + 图层 -->
+    <div class="col l">
+      <div class="hd"><b>页面（3）</b><span>＋</span></div>
+      <div class="pages">
+        <div class="page on"><span class="ico"></span>设置页<small>400×900</small></div>
+        <div class="page"><span class="ico"></span>登录页<small>400×900</small></div>
+        <div class="page"><span class="ico"></span>首页<small>400×900</small></div>
+      </div>
+      <div class="hd"><b>图层</b><span>收起</span></div>
+      <div class="tree">
+        <div class="row"><span class="k">整屏</span><span class="n">设置页</span></div>
+        <div class="row d1"><span class="k">文字</span><span class="n">「设置」</span></div>
+        <div class="row d1"><span class="k">纵向</span><span class="n">r1</span></div>
+        <div class="row d2"><span class="k">文字</span><span class="n">「自动保存开关」</span></div>
+        <div class="row d2"><span class="k">开关</span><span class="n">autosave</span></div>
+        <div class="row d1"><span class="k">输入框</span><span class="n">search</span></div>
+        <div class="row d1 on"><span class="k">按钮</span><span class="n">「保存设置」</span></div>
+      </div>
+    </div>
+
+    <!-- 中：画布 -->
+    <div class="stage">
+      <div class="cap">设置页 · 400×900 · 适应宽度 100%</div>
+      <div class="paper">
+        <h3>设置</h3>
+        <div class="sub">账号与偏好</div>
+        <div class="sw"><span class="t">自动保存开关</span><span class="track"></span></div>
+        <div class="lab">启动保存目录</div>
+        <div class="inp">canvas-docs</div>
+        <div class="lab">搜索词</div>
+        <div class="inp">输入关键字…</div>
+        <div class="cta">保存设置</div>
+      </div>
+
+      <!-- 选中框：按钮（含尺寸标注、手柄、吸附线） -->
+      <div class="sel">
+        <span class="tag">按钮「保存设置」</span>
+        <div class="dim">360 × 34</div>
+        <i class="h h1"></i><i class="h h2"></i><i class="h h3"></i><i class="h h4"></i>
+      </div>
+      <div class="snap"><b>对齐 · 纸张左边 18px</b></div>
+    </div>
+
+    <!-- 右：属性 -->
+    <div class="col r">
+      <div class="hd"><b>属性</b><span>收起</span></div>
+      <div class="props">
+        <div class="who">按钮 <b>「保存设置」</b> · root.children[6]</div>
+
+        <div class="grp">
+          <div class="t">位置与尺寸</div>
+          <div class="two">
+            <div class="f">X 18</div><div class="f">Y 656</div>
+          </div>
+          <div class="two" style="margin-top:6px">
+            <div class="f">宽 360</div><div class="f">高 34</div>
+          </div>
+        </div>
+
+        <div class="grp">
+          <div class="t">外观</div>
+          <div class="chips">
+            <span class="chip on">主要</span><span class="chip">次要</span><span class="chip">幽灵</span>
+          </div>
+          <div class="kv" style="margin-top:6px"><span>圆角</span><span class="v">7px</span></div>
+          <div class="kv"><span>背景</span><span class="v">#15171a</span></div>
+          <div class="kv"><span>占满宽度</span><span class="v">开</span></div>
+        </div>
+
+        <div class="grp">
+          <div class="t">内容</div>
+          <div class="f" style="height:30px;border:1px solid #dfe3ea;border-radius:7px;display:flex;align-items:center;padding:0 8px;font-size:12.5px">保存设置</div>
+          <div class="hint">改完按回车；Esc 撤销本次输入</div>
+        </div>
+
+        <div class="grp">
+          <div class="t">交互</div>
+          <div class="kv"><span>点击</span><span class="v">设置</span></div>
+          <div class="kv"><span>禁用</span><span class="v">关</span></div>
+        </div>
+      </div>
+      <div class="foot"><span>Ctrl+Z 撤销 · Alt 拖动复制</span><span>100%</span></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

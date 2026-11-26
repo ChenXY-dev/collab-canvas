@@ -364,7 +364,7 @@ console.log('══ 3c. hook 不在循环/回调里 ══')
     'src/client/00-core.js',
     'src/client/10-kit.js',
     'src/client/features/doc-canvas.js',
-    'src/client/features/ui-canvas.js',
+    'src/client/features/ui-canvas-v2.js',
     'src/client/20-shell.js',
   ]
   targets.forEach(function (rel) {

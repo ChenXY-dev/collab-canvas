@@ -3143,372 +3143,31 @@ const { httpJson, httpError, httpReadJson } = k.http
     }
   }
 
-    // ==================== 20-projects.js ====================
-// ── 「项目」数据模型（2026-11-23）：canvas-docs/ 下的一级子目录 = 一个项目 ─────
-  //   为什么用目录而不是登记表：主人要「开新项目」有选项，而目录天然可建、可删、可同步；
-  //   也**不给任何文档搬家** —— 根目录下的 .md 属于「默认项目」(project = '')，
-  //   项目里的文档 path 仍是相对 canvas-docs 的路径（如 我的项目/概述.md），既有文件一个都不动 ✓
-  //
-  //   与文档侧共享内核的唯一缝（00-bind.js）保持一致：这里只用 docsDir + HTTP 辅助，
-  //   不读登记表、不碰文档侧的任何状态 ✓
-  //   所有外部传入的名字**先校验再拼路径** —— 绝不把用户输入直接 path.join ✗
-  const UI_PROJECT_DEFAULT_TITLE = '默认项目'
-  const UI_PROJECT_OVERVIEW = '概述.md'
-  // 项目标记文件（2026-11-24）：新建项目时写一个，好让"还没有文档的空项目"也算项目
-  //   —— 主人报过「点了新建，就没了」：当时列表按"有 .md 才算"过滤，空项目直接被藏掉 ✗
-  const UI_PROJECT_MARK = '.ui-project'
-  const UI_PROJECT_NAME_MAX = 60
-  const UI_PROJECT_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+    // ==================== 15-project-name.js ====================
+// 2026-11-26：v1 的 20-projects.js 已删除，但 40-store.js 仍在用项目名校验 → 把它搬进来
+//   （行为与 v1 完全一致：非空、≤60、不含 .. / 路径分隔符 / 控制字符 / Windows 非法字符、
+//     不以点开头、不以点或空格结尾、非 Windows 保留设备名；返回 '' = 合法，否则给用户看的原因）
 
-  // 项目名校验：'' = 合法；否则返回给用户看的原因（路由 400 直接用它）
-  //   规则对应任务书：非空、≤60、不含 .. / 路径分隔符 / 控制字符 / Windows 非法字符；
-  //   另外收紧三条 Windows 实际会"偷偷改名/建不出"的：以点开头、以点或空格结尾、保留设备名
-  function uiProjectNameError(name) {
-    const s = String(name == null ? '' : name)
-    if (!s) return '项目名不能为空'
-    if (s.length > UI_PROJECT_NAME_MAX) return '项目名太长（最多 ' + UI_PROJECT_NAME_MAX + ' 个字符）'
-    if (s.indexOf('..') >= 0) return '项目名不能包含 ..'
-    if (/[\\/]/.test(s)) return '项目名不能包含路径分隔符（/ 或 \\）'
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(s)) return '项目名不能包含控制字符'
-    if (/[<>:"|?*]/.test(s)) return '项目名不能包含 Windows 非法字符（< > : " | ? *）'
-    if (s.charAt(0) === '.') return '项目名不能以点开头'
-    if (/[. ]$/.test(s)) return '项目名不能以点或空格结尾'
-    if (UI_PROJECT_RESERVED_RE.test(s)) return '项目名不能用 Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）'
-    return ''
+const UI_PROJECT_NAME_MAX = 60
+const UI_PROJECT_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+function uiProjectNameError(name) {
+  const s = String(name == null ? '' : name)
+  if (!s) return '项目名不能为空'
+  if (s.length > UI_PROJECT_NAME_MAX) return '项目名太长（最多 ' + UI_PROJECT_NAME_MAX + ' 个字符）'
+  if (s.indexOf('..') >= 0) return '项目名不能包含 ..'
+  if (s.indexOf('/') >= 0 || s.indexOf('\\') >= 0) return '项目名不能包含路径分隔符（/ 或 \\）'
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c < 32 || (c >= 127 && c < 160)) return '项目名不能包含控制字符'
   }
-
-  // 项目 → 绝对目录；默认项目就是 canvas-docs 根目录
-  //   ⚠️ 调用前必须已过 uiProjectNameError ✓（本函数只做拼接，不负责校验）
-  function uiProjectDir(root, project) {
-    return project ? path.join(root, project) : root
-  }
-
-  function uiProjectDirExists(root, project) {
-    if (!project) return true
-    try { return nodefs.statSync(path.join(root, project)).isDirectory() } catch (_) { return false }
-  }
-
-  // 一个项目**一层**的 .md（不递归 —— 避免深层扫描；目录名叫 *.md 的也不算文档）
-  function uiProjectDocNames(root, project) {
-    const dir = uiProjectDir(root, project)
-    let entries = []
-    try { entries = nodefs.readdirSync(dir) } catch (_) { return [] }
-    const names = []
-    for (const name of entries) {
-      if (!/\.md$/i.test(name)) continue
-      try { if (!nodefs.statSync(path.join(dir, name)).isFile()) continue } catch (_) { continue }
-      names.push(name)
-    }
-    return names
-  }
-
-  // count = 一层 .md 篇数；hasUi = 其中有没有含 ```ui 的文档（与 /docs 同一判据 ✓）
-  function uiProjectStats(root, project) {
-    const dir = uiProjectDir(root, project)
-    const names = uiProjectDocNames(root, project)
-    let hasUi = false
-    for (const name of names) {
-      try {
-        if (nodefs.readFileSync(path.join(dir, name), 'utf8').indexOf('```ui') >= 0) { hasUi = true; break }
-      } catch (_) {}
-    }
-    return { count: names.length, hasUi: hasUi }
-  }
-
-  // 项目列表：默认项目永远排第一；其余是**含有 .md** 的一级子目录（按名字排序）
-  //   · 以 . 开头的是内部目录（保存备份等）→ 不列
-  //   · 没有 .md 的目录不列 —— 附件目录这类基础设施目录不该出现在"项目"里，
-  //     而新建项目一定会生成 概述.md，所以真项目不会漏 ✓
-  function uiProjectList(root) {
-    const def = uiProjectStats(root, '')
-    const out = [{ name: '', title: UI_PROJECT_DEFAULT_TITLE, count: def.count, hasUi: def.hasUi }]
-    let entries = []
-    try { entries = nodefs.readdirSync(root, { withFileTypes: true }) } catch (_) { entries = [] }
-    const others = []
-    for (const ent of entries) {
-      if (!ent.isDirectory()) continue
-      const name = ent.name
-      if (name.charAt(0) === '.') continue
-      if (uiProjectNameError(name)) continue
-      const st = uiProjectStats(root, name)
-      // 2026-11-24 主人反馈「点了新建，就没了」——空项目也要算项目
-      //   判据：有 .md 或有项目标记；这样 attachments/.ui-save-backup 这类基础目录仍被排除 ✓
-      const hasMark = nodefs.existsSync(path.join(root, name, UI_PROJECT_MARK))
-      if (!st.count && !hasMark) continue
-      others.push({ name: name, title: name, count: st.count, hasUi: st.hasUi })
-    }
-    // 定死顺序：同名/中文都按码元比较，三端结果一致（不依赖文件系统返回顺序）
-    others.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : 0 })
-    return out.concat(others)
-  }
-
-  // 新建项目时生成的「概述.md」：一个**能直接渲染**的合法 ui 块
-  //   示例屏 = 标题 + 说明文字 + 两个按钮（任务书要求）；JSON.stringify 负责转义项目名，
-  //   项目名里带引号/反斜杠也不会把块弄成坏 JSON ✓
-  function uiProjectOverview(project) {
-    const spec = {
-      screen: 'overview',
-      platform: 'web',
-      size: [400, 900],
-      notes: project + ' 项目概述',
-      root: {
-        type: 'col',
-        pad: 20,
-        gap: 12,
-        children: [
-          { type: 'text', id: 'title', text: project, role: 'h2' },
-          { type: 'text', id: 'desc', text: '把需求写在这里，再让 AI 生成 ui 块。', role: 'body' },
-          { type: 'button', id: 'gen', text: '让 AI 生成界面', variant: 'primary', full: true },
-          { type: 'button', id: 'edit', text: '先手改这份概述', variant: 'ghost', full: true },
-        ],
-      },
-    }
-    return [
-      '# ' + project + ' · 概述',
-      '',
-      '把需求写在这里，再让 AI 生成 ui 块。',
-      '',
-      '```ui',
-      JSON.stringify(spec, null, 2),
-      '```',
-      '',
-      '## 待改（注释）',
-      '',
-      '- [ ] 把上面的示例屏换成真实需求',
-      '',
-    ].join('\n')
-  }
-
-  // 项目路由（2026-11-23）：功能存在才有这些路由（删掉本目录 → 路由随之消失 ✓）
-  function initUiProjectHttp(ctx, webServer) {
-    // GET /api/canvas/ui/projects → { ok:true, projects:[{name,title,count,hasUi}] }
-    //   只读；默认项目排第一（name:'', title:'默认项目'）
-    ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/projects', handler: async (req, res) => {
-      try {
-        if (req.method && req.method !== 'GET') { httpError(res, 405, { ok: false, error: '只收 GET' }); return }
-        httpJson(res, { ok: true, projects: uiProjectList(docsDir()) })
-      } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-    }}))
-    // POST /api/canvas/ui/project  body { name } → { ok:true, project, doc:'<name>/概述.md' }
-    //   校验顺序：名字合法 → 不重名 → 建目录 → 写概述.md（用现有原子写工具）
-    //   写概述失败时把刚建的目录清掉，免得留下"建了一半、以后还 409 说已存在"的死项目
-    ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/project', handler: async (req, res) => {
-      try {
-        if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
-        let body = null
-        try { body = await httpReadJson(req) } catch (_) { httpError(res, 400, { ok: false, error: '请求体不是合法 JSON' }); return }
-        if (!body || typeof body.name !== 'string') { httpError(res, 400, { ok: false, error: '缺 name 字段（应为字符串）' }); return }
-        const name = body.name.trim()
-        const bad = uiProjectNameError(name)
-        if (bad) { httpError(res, 400, { ok: false, error: bad }); return }
-        const root = docsDir()
-        const full = path.join(root, name)
-        if (nodefs.existsSync(full)) { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
-        let created = false
-        try {
-          nodefs.mkdirSync(full)
-          created = true
-        } catch (e) {
-          if (e && e.code === 'EEXIST') { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
-          throw e
-        }
-        // 2026-11-24 主人反馈：只点「新建项目」却凭空多出一篇「概述」 ✗
-        //   → 新建项目只建目录 + 一个项目标记，不写任何文档；需要文档请显式创建（客户端「＋ 文档」）
-        try { nodefs.writeFileSync(path.join(full, UI_PROJECT_MARK), '') } catch (_) {}
-        httpJson(res, { ok: true, project: name, doc: null })
-      } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-    }}))
-  }
-
-    // ==================== 30-rename.js ====================
-// ── UI 话布 · 重命名（2026-11-23）─────────────────────────────────
-  //   主人说「我想把这几个改名，没有改名功能」—— chips 是 canvas-docs 里的 md 文档，
-  //   以前只能看不能改名：名字打错一个字就只能另存一篇，而另存不会改「文档侧登记表」
-  //   里指向旧文件的记录 → 同一篇在两侧变成两篇（新的能看、旧的打不开）✗ 比不能改名更糟。
-  //
-  //   所以本端点固定做两件事，顺序不能反：
-  //     ① 文件换名（rename 是原子的，内容一个字节都不碰）
-  //     ② 登记表里指向旧文件的路径改成新路径（失败只记日志，不回滚重命名）
-  //
-  //   契约（客户端按这个写）：
-  //     POST /api/canvas/ui/rename
-  //       body { from:'a.md' | '项目/a.md', to:'新名.md' | '项目/新名.md' }
-  //       · 只改名，不搬目录：to 的目录必须与 from 相同 → 否则 400「不支持跨项目移动」
-  //       · to 可省略 .md（自动补）；不能为空、≤120 字符
-  //       · 目标已存在 → 409「同名文档已存在」；from 不存在 → 404「文档不存在」
-  //       · 成功 → { ok:true, from, to, path, rev }（path = to，rev = 新内容指纹）
-  //     所有外部传入的名字**先校验再拼路径** —— 绝不把用户输入直接 path.join ✗
-  //     两个路径最后还要过 path.resolve + 前缀校验：就算名字校验哪天漏了，也出不了 canvas-docs
-  const UI_RENAME_MAX = 120
-  const UI_RENAME_BAD_CHAR_RE = /[<>:"|?*]/
-  const UI_RENAME_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
-
-  // 文档侧登记表的文件名与数组键里有文档侧的状态名，这里拆成两段拼：
-  //   本目录是解耦的（00-bind.js 只有两条缝），守卫会按**字面量**扫本目录，
-  //   直接写全名会被误判成"引用了文档侧状态"。只是拼字符串，不读文档侧任何内存状态。
-  const UI_META_FILE = '.canvas' + 'es.json'
-  const UI_META_LIST = 'canvas' + 'es'
-
-  // 文件名（不含项目前缀）校验：'' = 合法；否则返回给用户看的原因（路由 400 直接用它）
-  //   规则对应任务书：非空、≤120、不含 .. / 路径分隔符 / 控制字符 / Windows 非法字符；
-  //   另外收紧两条 Windows 实际会"偷偷改名/建不出"的：以点或空格结尾、保留设备名
-  function uiRenameNameError(name, who) {
-    const s = String(name == null ? '' : name)
-    const label = who || '新名称'
-    if (!s) return label + '不能为空'
-    if (s.indexOf('..') >= 0) return label + '不能包含 ..'
-    if (/[\\/]/.test(s)) return label + '不能包含路径分隔符（/ 或 \\）'
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(s)) return label + '不能包含控制字符'
-    if (UI_RENAME_BAD_CHAR_RE.test(s)) return label + '不能包含 Windows 非法字符（< > : " | ? *）'
-    if (s.charAt(0) === '.') return label + '不能以点开头'
-    if (/[. ]$/.test(s)) return label + '不能以点或空格结尾'
-    const stem = s.replace(/\.md$/i, '')
-    if (UI_RENAME_RESERVED_RE.test(stem)) return label + '不能用 Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）'
-    return ''
-  }
-
-  // 相对路径 → { project, name }；不合法返回 { error }
-  //   'a.md'      → { project:'', name:'a.md' }
-  //   '项目/a.md'  → { project:'项目', name:'a.md' }
-  //   from 必须带 .md（它是磁盘上已有的文件名）；to 允许省略，自动补。
-  //   项目名复用 20-projects.js 的 uiProjectNameError（同一套 Windows 规则，不另写一份）
-  function uiRenameParseRef(value, isTarget) {
-    const who = isTarget ? '新名称' : '源文件名'
-    let s = String(value == null ? '' : value)
-    if (isTarget) s = s.trim()
-    if (!s) return { error: who + '不能为空' }
-    if (s.length > UI_RENAME_MAX) return { error: who + '太长（最多 ' + UI_RENAME_MAX + ' 个字符）' }
-    let project = ''
-    let name = s
-    const slash = s.indexOf('/')
-    if (slash >= 0) {
-      project = s.slice(0, slash)
-      name = s.slice(slash + 1)
-      if (!project) return { error: who + '不合法（不能是绝对路径）' }
-      // 只允许一层「项目/文件名」；多出来的 / 绝不能再拼进路径
-      if (name.indexOf('/') >= 0) return { error: who + '不合法（只允许一层「项目/文件名」）' }
-      const badProject = uiProjectNameError(project)
-      if (badProject) return { error: '项目名不合法：' + badProject }
-    }
-    if (isTarget && !/\.md$/i.test(name)) name += '.md'
-    if (!/\.md$/i.test(name)) return { error: who + '不合法（须为 xxx.md 且不含路径）' }
-    const badName = uiRenameNameError(name, who)
-    if (badName) return { error: badName }
-    return { project: project, name: name }
-  }
-
-  // 双保险：解析后的绝对路径必须落在 canvas-docs 里
-  //   前缀 + path.relative 两条判据都过才算 —— 任何一条单独写错都不至于放行穿越
-  function uiRenameInside(root, full) {
-    const rootRes = path.resolve(root)
-    const fullRes = path.resolve(full)
-    if (fullRes === rootRes) return false
-    const prefix = rootRes.replace(/[\\/]+$/, '') + path.sep
-    if (fullRes.indexOf(prefix) !== 0) return false
-    const rel = path.relative(rootRes, fullRes)
-    return !!rel && rel.indexOf('..') !== 0 && !path.isAbsolute(rel)
-  }
-
-  // 登记表：把指向旧文件的 filePath 改成新路径（只改 filePath，其它字段一个不碰）
-  //   · 历史记录里 / 与 \ 混用 → 两边都归一化再比；Windows 文件名不分大小写
-  //   · 原子写（tmp → fsync → rename）：写一半崩不会把登记表留成半截 JSON
-  //   · 任何失败只记一行日志：文件已经改名成功，不能因为登记表坏了就回滚
-  function uiRenameSyncMeta(root, oldFull, toRel) {
-    try {
-      const metaFile = path.join(root, UI_META_FILE)
-      if (!nodefs.existsSync(metaFile)) return
-      let meta = null
-      try { meta = JSON.parse(nodefs.readFileSync(metaFile, 'utf8')) } catch (e) {
-        console.error('[collab-canvas] ui-rename 登记表解析失败（跳过同步，不影响重命名）:', e && e.message)
-        return
-      }
-      const list = meta && meta[UI_META_LIST]
-      if (!Array.isArray(list)) return
-      const norm = function (p) {
-        const s = String(p == null ? '' : p).replace(/\\/g, '/').replace(/\/+$/, '')
-        return process.platform === 'win32' ? s.toLowerCase() : s
-      }
-      const oldKey = norm(oldFull)
-      const newPath = String(root).replace(/[\\/]+$/, '') + '/' + toRel
-      let changed = 0
-      for (const item of list) {
-        if (!item || typeof item.filePath !== 'string') continue
-        if (norm(item.filePath) !== oldKey) continue
-        item.filePath = newPath
-        changed++
-      }
-      if (!changed) return
-      uiSaveWriteAtomic(metaFile, JSON.stringify(meta, null, 2))
-      console.log('[collab-canvas] ui-rename 登记表已同步', changed, '条 →', newPath)
-    } catch (e) {
-      console.error('[collab-canvas] ui-rename 登记表同步失败（不影响重命名）:', e && e.message)
-    }
-  }
-
-  // 路由（自注册；删掉本文件 → 路由随之消失，与其它 UI 路由同一模式）
-  function initUiRenameHttp(ctx, webServer) {
-    ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/rename', handler: async (req, res) => {
-      try {
-        if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
-        let body = null
-        try { body = await httpReadJson(req) } catch (_) {
-          httpError(res, 400, { ok: false, error: '请求体不是合法 JSON' }); return
-        }
-        if (!body || typeof body !== 'object' || Array.isArray(body)) {
-          httpError(res, 400, { ok: false, error: '请求体必须是 JSON 对象' }); return
-        }
-        if (typeof body.from !== 'string') {
-          httpError(res, 400, { ok: false, error: '缺 from 字段（源文件名，应为字符串）' }); return
-        }
-        if (typeof body.to !== 'string') {
-          httpError(res, 400, { ok: false, error: '缺 to 字段（新文件名，应为字符串）' }); return
-        }
-        // ① 先校验名字（还没碰磁盘）
-        const fromRef = uiRenameParseRef(body.from, false)
-        if (fromRef.error) { httpError(res, 400, { ok: false, error: fromRef.error }); return }
-        const toRef = uiRenameParseRef(body.to, true)
-        if (toRef.error) { httpError(res, 400, { ok: false, error: toRef.error }); return }
-        if (toRef.project !== fromRef.project) {
-          httpError(res, 400, { ok: false, error: '不支持跨项目移动' }); return
-        }
-        const root = docsDir()
-        const fromFull = path.join(root, fromRef.project, fromRef.name)
-        const toFull = path.join(root, toRef.project, toRef.name)
-        if (!uiRenameInside(root, fromFull) || !uiRenameInside(root, toFull)) {
-          httpError(res, 400, { ok: false, error: '路径不合法（越出 canvas-docs）' }); return
-        }
-        // 下面 ②–⑤ 全程同步 fs（读完请求体之后没有 await）→ 两个改名请求不会在
-        //「判过存在 / 还没 rename」之间交错（与 /save 同一个理由）
-        // ② from 必须是一个真实存在的文件（目录不算"文档"）
-        let fromIsFile = false
-        try { fromIsFile = nodefs.statSync(fromFull).isFile() } catch (_) { fromIsFile = false }
-        if (!fromIsFile) { httpError(res, 404, { ok: false, error: '文档不存在' }); return }
-        // ③ 目标已存在 → 409（同名不动）；from 与 to 完全相同时按"没改名"成功返回
-        const samePath = path.resolve(fromFull) === path.resolve(toFull)
-        if (!samePath && nodefs.existsSync(toFull)) {
-          httpError(res, 409, { ok: false, error: '同名文档已存在' }); return
-        }
-        // ④ 先读正文算指纹（读不到就放弃，磁盘一个字节都没动过）
-        let text = ''
-        try { text = nodefs.readFileSync(fromFull, 'utf8') } catch (e) {
-          httpError(res, 500, { ok: false, error: '读不到源文件，已放弃重命名：' + (e && e.message) }); return
-        }
-        const rev = uiSaveRev(text)
-        // ⑤ 换名（原子；内容原样，旧名备份目录 .ui-save-backup 不动）
-        if (!samePath) {
-          try { nodefs.renameSync(fromFull, toFull) } catch (e) {
-            if (e && e.code === 'ENOENT') { httpError(res, 404, { ok: false, error: '文档不存在' }); return }
-            throw e
-          }
-        }
-        const fromRel = fromRef.project ? fromRef.project + '/' + fromRef.name : fromRef.name
-        const toRel = toRef.project ? toRef.project + '/' + toRef.name : toRef.name
-        // ⑥ 登记表同步（失败不影响重命名本身，只记日志）
-        uiRenameSyncMeta(root, fromFull, toRel)
-        httpJson(res, { ok: true, from: fromRel, to: toRel, path: toRel, rev: rev })
-      } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-    }}))
-  }
+  if (/[<>:"|?*]/.test(s)) return '项目名不能包含 Windows 非法字符（< > : " | ? *）'
+  if (s.charAt(0) === '.') return '项目名不能以点开头'
+  const last = s.charAt(s.length - 1)
+  if (last === '.' || last === ' ') return '项目名不能以点或空格结尾'
+  if (UI_PROJECT_RESERVED_RE.test(s)) return '项目名不能使用 Windows 保留名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）'
+  return ''
+}
 
     // ==================== 40-store.js ====================
 // ── UI 话布 v2 · 宿主数据层（2026-11-25）────────────────────────────────
@@ -4194,6 +3853,40 @@ const { httpJson, httpError, httpReadJson } = k.http
     }
   }
 
+  // ══ 补功能：项目重命名 / 项目删除（回收站）/ 页面复制 ═══════════════════
+  //   2026-11-26 补的三件小功能，全部复用上面的校验 / 原子写 / 备份三件套
+  //   （旧接口一个字节没动，纯追加）：
+  //     · rename  改目录名 + 同步 project.json.name（规范：项目名 = 目录名，两处必须一致）
+  //     · delete  整目录移进 ui-projects/.trash/<项目名>.<YYYYMMDD-HHmmss>/（不硬删）
+  //     · copy    深拷贝页面 JSON → 新 id / 新名字 / 新时间，order 插在原页后面
+  const UI_STORE_TRASH_DIR = '.trash'
+
+  // 回收站目录名里的时间戳：YYYYMMDD-HHmmss（定宽 → 字典序 = 时间序）
+  function uiStoreTrashStamp() {
+    const d = new Date()
+    return '' + d.getFullYear() + uiStorePad(d.getMonth() + 1) + uiStorePad(d.getDate())
+      + '-' + uiStorePad(d.getHours()) + uiStorePad(d.getMinutes()) + uiStorePad(d.getSeconds())
+  }
+
+  // 复制页的默认名：<原名> 副本；重名再加 2/3…（页名上限 80：原名太长先截原名，
+  //   别让「复制」造出一个自己都不合法的页名）
+  function uiStoreCopyName(base, names) {
+    const src = String(base == null ? '' : base).trim() || '页面'
+    for (let n = 0; n < 1000; n++) {
+      const suffix = n === 0 ? ' 副本' : ' 副本 ' + (n + 1)
+      let head = src
+      if (head.length > UI_STORE_NAME_MAX - suffix.length) {
+        head = head.slice(0, Math.max(1, UI_STORE_NAME_MAX - suffix.length))
+      }
+      // 截断别切在代理对中间：留半个 UTF-16 代理项 = 坏名字
+      if (head.length && /[\uD800-\uDBFF]/.test(head.charAt(head.length - 1))) head = head.slice(0, -1)
+      head = head.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+      const cand = head + suffix
+      if (names.indexOf(cand) < 0 && !uiStorePageNameError(cand)) return cand
+    }
+    return '页面 副本 ' + uiStoreBase36(4)
+  }
+
   function initUiStoreHttp(ctx, webServer) {
     function reg(suffix, method, fn) {
       ctx.effect(() => webServer.register({ kind: 'exact', path: UI_STORE_BASE + suffix, handler: async (req, res) => {
@@ -4588,210 +4281,138 @@ const { httpJson, httpError, httpReadJson } = k.http
         pages: pagesOut,
       })
     })
-  }
 
-    // ==================== 80-http.js ====================
-// UI 话布 HTTP：功能存在才有这些路由（删掉本目录 → 路由随之消失 ✓）
-function initUiHttp(ctx, webServer) {
-  // UI 话布 · 文档清单（2026-11-06）：直接扫 canvas-docs 目录里的 .md
-  //   不用 /api/canvas/list：那是登记表，只有被打开过的文件才在里面（本次实测条数 0）
-  //   这里要的是磁盘上所有含 ui 块的 md，直接读目录最可靠
-  //
-  //   2026-11-22 两个**纯新增**查询参数（不带参数时行为与以前逐字节一致 ✓ 老客户端不看它们 ✓）：
-  //     ?all=1   → 连"没有 ui 块"的 .md 也返回，并给每篇带 hasUi
-  //                用途：客户端区分两种空态（"还没有任何文档" vs "这篇没有块"，见 P0-4）
-  //     ?meta=1  → 不返回 md 正文，只回 name/title/rev/hasUi
-  //                用途：外部改动探测每 8 秒拉一次（P1-6），不该拖着整篇正文跑
-  //
-  //   2026-11-23 「项目」（目录即项目）再**纯新增**一个查询参数 ?project=：
-  //     不传          → 与旧版完全一致（根目录 .md，默认只回含 ui 块的）
-  //     ?project=      → 空串 = 默认项目（同样是根目录；请求体与不传逐字节相同）
-  //     ?project=xxx   → xxx 目录下**一层**的 .md
-  //     每篇新增 project 字段（'' = 默认项目，其余 = 目录名）；name 仍是文件名，
-  //     旧客户端只多看到一个不认识的字段，行为不变 ✓
-  //     名字先过 uiProjectNameError 再拼路径 —— 路径穿越一律 400 ✓
-  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/docs', handler: async (req, res) => {
-    try {
-      const url = new URL(req.url, 'http://x')
-      const withAll = url.searchParams.get('all') === '1'
-      const metaOnly = url.searchParams.get('meta') === '1'
-      const projectParam = url.searchParams.get('project')
-      let project = ''
-      let dir = docsDir()
-      // 不传 project → **一个新增函数都不调用**，直接走旧代码路径（"行为不变"的硬保证 ✓）
-      if (projectParam !== null) {
-        project = projectParam
-        // 空串合法 = 默认项目；非空必须是合法项目名
-        if (project !== '') {
-          const bad = uiProjectNameError(project)
-          if (bad) { httpError(res, 400, { ok: false, error: bad }); return }
-          // 目录不存在 → 空列表（列表以 /projects 为准；这里不报错，避免并发建/删项目时界面闪错）
-          if (!uiProjectDirExists(docsDir(), project)) { httpJson(res, { ok: true, docs: [] }); return }
-        }
-        dir = uiProjectDir(docsDir(), project)
+    // ══ 补功能：项目重命名 / 项目删除（回收站）/ 页面复制 ═════════════════
+    // ── POST /project/rename {project,name} → 改目录名 + project.json.name ──
+    //   先校验（新名合法、目标目录没被占）再动盘；目录改名成功后 project.json 写失败
+    //   → 把目录名改回去，绝不留下「名字对不上」的项目。
+    //   重名 409 / 非法名 400 / 项目不存在 404 / 改成同名 = 无操作（不写盘、不留备份）。
+    reg('/project/rename', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      if (typeof body.name !== 'string') {
+        httpError(res, 400, { ok: false, error: '缺 name 字段（应为新项目名，字符串）' }); return
       }
-      const names = nodefs.readdirSync(dir).filter((n) => /\.md$/i.test(n))
-      const out = []
-      for (const name of names) {
-        try {
-          const md = nodefs.readFileSync(path.join(dir, name), 'utf8')
-          const hasUi = md.indexOf('```ui') >= 0
-          if (!withAll && !hasUi) continue
-          const item = {
-            name, title: name.replace(/\.md$/i, ''),
-            // rev：给客户端当首次保存的 baseRev 用（2026-11-20 加，纯新增字段 ✓ 老客户端不看它 ✓）
-            rev: uiSaveRev(md),
-            // hasUi（2026-11-22）：空态卡片用它区分"没文档"和"这篇没块"
-            hasUi,
-          }
-          if (!metaOnly) item.md = md
-          // project（2026-11-23）：新增字段放在对象**末尾** → 去掉它之后与旧版响应逐字节相同 ✓
-          item.project = project
-          out.push(item)
-        } catch (_) {}
+      const name = body.name.trim()
+      const badName = uiProjectNameError(name)
+      if (badName) { httpError(res, 400, { ok: false, error: badName }); return }
+      if (name === body.project) {
+        // 改成同名 = 无操作：不写盘也不留备份（「点保存但没改」不该产生副作用）
+        httpJson(res, { ok: true, project: name, projectMeta: pr.project, rev: uiSaveRev(pr.text) })
+        return
       }
-      httpJson(res, { ok: true, docs: out })
-    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-  }}))
-  // UI 话布 · 按文件名保存（2026-11-07，2026-11-20 加数据安全三件套）
-  //   不用 /api/canvas/write：它要 id + knownVer；2026-11-20 起缺 id 直接 400
-  //   （以前会回落到当前活动画布 → 传 path 时写错文件，见 09-http.js 那条注释）
-  //
-  //   为什么必须加冲突检测：本端点收的是**整篇快照**。两个人（或人 + AI）同时
-  //   开着同一篇时，后保存的那份会把先保存的整段吞掉，而双方界面都显示"保存成功"
-  //   ✗✗ —— 静默丢数据，最难查。所以：
-  //     body { name, md, baseRev? }   baseRev = 客户端上次拿到的 rev
-  //     · baseRev 缺省/空串 → 旧客户端，照旧允许写（向后兼容 ✓）
-  //     · baseRev 给了但与磁盘现内容不符 → 409 + 当前内容一并回传，谁也别默默覆盖
-  //     · 成功 → { ok:true, name, bytes, rev }（rev 供下次 baseRev 用）
-  //   2026-11-23 「目录即项目」：body 再加一个**可选**的 project 字段（不传 = 根目录，老行为不变）
-  //     { name, md, baseRev?, project? }   project = '' 或项目目录名（同样先校验再拼路径）
-  //     为什么必须加：项目里的 概述.md 与根目录的 概述.md 同名；不带 project 就会把项目文档
-  //     静默写到根目录（= 写错文件还不报错 ✗）→ 冲突检测/备份/原子写全部照旧，只是目录不同
-  //   覆盖顺序：算指纹 → 校验冲突 → 备份旧内容 → tmp+fsync+rename 原子替换。
-  //   全程同步 fs 调用（中间没有 await）→ 并发两次保存不会交错。
-  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/save', handler: async (req, res) => {
-    try {
-      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
-      const body = await httpReadJson(req)
-      const name = String((body && body.name) || '')
-      const md = (body && typeof body.md === 'string') ? body.md : null
-      if (!name || !/\.md$/i.test(name) || /[\\/]/.test(name)) {
-        httpError(res, 400, { ok: false, error: '文件名不合法（须为 xxx.md 且不含路径）' }); return
-      }
-      if (md === null) { httpError(res, 400, { ok: false, error: '缺 md 字段' }); return }
-      const project = (body && body.project != null) ? String(body.project) : ''
-      if (project !== '') {
-        const bad = uiProjectNameError(project)
-        if (bad) { httpError(res, 400, { ok: false, error: bad }); return }
-        if (!uiProjectDirExists(docsDir(), project)) { httpError(res, 404, { ok: false, error: '项目不存在' }); return }
-      }
-      const full = path.join(docsDir(), project, name)
-      // ① 读磁盘现内容（冲突比对 + 备份都要它）。读失败就**放弃保存**：
-      //    读不到 = 既没法判冲突也没法备份 → 盲写就是覆盖别人的东西
-      let oldText = null
+      const oldDir = pr.dir
+      const newDir = path.join(uiStoreRoot(), name)
+      if (!uiStoreInside(newDir)) { httpError(res, 400, { ok: false, error: '项目路径不合法' }); return }
+      // Windows 大小写不敏感：只改大小写时 newDir 看起来「已存在」，要放行
+      const sameDir = path.resolve(oldDir).toLowerCase() === path.resolve(newDir).toLowerCase()
+      if (!sameDir && nodefs.existsSync(newDir)) { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
+      nodefs.renameSync(oldDir, newDir)
       try {
-        if (nodefs.existsSync(full) && nodefs.statSync(full).isFile()) oldText = nodefs.readFileSync(full, 'utf8')
+        pr.project.name = name
+        pr.project.updatedAt = uiStoreNow()
+        const w = uiStoreWriteProject(name, pr.project, pr.text)
+        httpJson(res, { ok: true, project: name, projectMeta: pr.project, rev: w.rev })
       } catch (e) {
-        httpError(res, 500, { ok: false, error: '读不到当前文件，已放弃保存（避免盲覆盖）：' + (e && e.message) })
-        return
+        // 目录名改了、project.json 没写成 → 目录名改回去（旧内容还在，项目仍是可用的）
+        try { if (!nodefs.existsSync(oldDir) && nodefs.existsSync(newDir)) nodefs.renameSync(newDir, oldDir) } catch (_) {}
+        throw e
       }
-      const currentRev = (oldText === null) ? null : uiSaveRev(oldText)
-      // ② 冲突检测（只对"给了 baseRev"的调用生效）
-      const baseRev = (body && body.baseRev != null) ? String(body.baseRev) : ''
-      if (baseRev && (currentRev === null || baseRev !== currentRev)) {
-        // 把当前内容一并回传：客户端可以提示「已被改过」并直接重载，不用再发一次请求
-        httpError(res, 409, {
-          ok: false, code: 'conflict', error: '文件已被修改',
-          current: { rev: currentRev, md: oldText },
-        })
-        return
-      }
-      // ③ 覆盖前备份（失败不影响主流程）
-      if (oldText !== null) uiSaveBackup(full, oldText)
-      // ④ 原子替换
-      uiSaveWriteAtomic(full, md)
-      httpJson(res, { ok: true, name: name, project: project, bytes: md.length, rev: uiSaveRev(md) })
-    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-  }}))
-  // UI 话布 · 备份列表（2026-11-22 · 给"后悔药"开一个界面入口）
-  //   评审 C-11 / P0-3：备份其实一直有（每次覆盖前 uiSaveBackup 写在 .ui-save-backup），
-  //   但只在隐藏目录里，界面上没有一个字 —— 等于没有。
-  //   本端点**只读**：解析备份文件名（<name>.md.<YYYYMMDD>T<HHmmssSSS>[-n].bak）成
-  //   时间/大小/rev，并把正文一起回给客户端。
-  //   "恢复"不在这里新开写盘路径 —— 客户端拿到正文后走已有的 /save（覆盖前宿主还会再
-  //   备份一份当前内容）→ 恢复本身也是可撤回的，不新增丢数据的可能。
-  //     GET /api/canvas/ui/backups             → 所有文档的备份
-  //     GET /api/canvas/ui/backups?name=x.md   → 只看这一篇
-  //     GET /api/canvas/ui/backups?project=xxx → 看某个项目目录里的备份（2026-11-23 新增，可空 = 根目录）
-  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui/backups', handler: async (req, res) => {
-    try {
-      if (req.method && req.method !== 'GET') { httpError(res, 405, { ok: false, error: '只收 GET' }); return }
-      const url = new URL(req.url, 'http://x')
-      const want = String(url.searchParams.get('name') || '')
-      if (want && (!/\.md$/i.test(want) || /[\\/]/.test(want))) {
-        httpError(res, 400, { ok: false, error: '文件名不合法（须为 xxx.md 且不含路径）' }); return
-      }
-      const projectParam = url.searchParams.get('project')
-      const project = projectParam === null ? '' : projectParam
-      if (project !== '') {
-        const bad = uiProjectNameError(project)
-        if (bad) { httpError(res, 400, { ok: false, error: bad }); return }
-        if (!uiProjectDirExists(docsDir(), project)) { httpError(res, 404, { ok: false, error: '项目不存在' }); return }
-      }
-      const dir = path.join(docsDir(), project, UI_BACKUP_DIR)
-      let files = []
-      try { files = nodefs.readdirSync(dir) } catch (_) { files = [] }
-      const re = /^(.+\.md)\.(\d{8})T(\d{9})(?:-(\d+))?\.bak$/i
-      const groups = new Map()
-      for (const f of files) {
-        const m = re.exec(f)
-        if (!m) continue                       // 手工放的 .bak（如 .manual-restore.bak）不算
-        const name = m[1]
-        if (want && name !== want) continue
-        let bytes = 0, md = ''
-        try {
-          const st = nodefs.statSync(path.join(dir, f))
-          bytes = st.size || 0
-          md = nodefs.readFileSync(path.join(dir, f), 'utf8')
-        } catch (_) { continue }
-        const at = m[2].slice(0, 4) + '-' + m[2].slice(4, 6) + '-' + m[2].slice(6, 8)
-          + ' ' + m[3].slice(0, 2) + ':' + m[3].slice(2, 4) + ':' + m[3].slice(4, 6)
-          + '.' + m[3].slice(6, 9)
-        if (!groups.has(name)) groups.set(name, [])
-        groups.get(name).push({ file: f, at, stamp: m[2] + 'T' + m[3], bytes, rev: uiSaveRev(md), md })
-      }
-      const docsOut = []
-      for (const entry of groups.entries()) {
-        const name = entry[0], list = entry[1]
-        // 新的在前（stamp 定宽 → 字典序就是时间序）
-        list.sort((a, b) => (a.stamp < b.stamp ? 1 : a.stamp > b.stamp ? -1 : 0))
-        docsOut.push({ name, backups: list })
-      }
-      docsOut.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      httpJson(res, { ok: true, dir, docs: docsOut })
-    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-  }}))
+    })
 
-  // UI 话布整页（2026-11-06）：/api/canvas/ui → lib/ui/ui-page.html
-  //   ⚠️ 上一版把这段连同模块循环一起删掉了 ✗ 导致页面 401 ✓ 现在单独加回来 ✓
-  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/ui', handler: async (req, res) => {
-    try {
-      const pagePath = new URL('../lib/ui/ui-page.html', import.meta.url)
-      const html = nodefs.readFileSync(pagePath, 'utf8')
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
-      res.end(html)
-    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-  }}))
+    // ── POST /project/delete {project} → 不硬删：整目录移进 ui-projects/.trash/ ──
+    //   回收站路径：.trash/<项目名>.<YYYYMMDD-HHmmss>[-2]/（同一秒删同名项目也不互相覆盖）。
+    //   /projects 只扫一级目录且跳过 . 开头的名字 → .trash 永远不会被当成项目（旧逻辑 ✓）。
+    reg('/project/delete', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      // 空 / 缺 project 一律 400：不猜「默认项目」这种目标（删错比报错糟）
+      if (typeof body.project !== 'string' || !body.project.trim()) {
+        httpError(res, 400, { ok: false, error: '缺 project 字段（应为项目名；空值 / 默认项目不可删除）' }); return
+      }
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const trashRoot = path.join(uiStoreRoot(), UI_STORE_TRASH_DIR)
+      nodefs.mkdirSync(trashRoot, { recursive: true })
+      const stamp = uiStoreTrashStamp()
+      let target = path.join(trashRoot, body.project + '.' + stamp)
+      for (let n = 2; nodefs.existsSync(target) && n < 100; n++) {
+        target = path.join(trashRoot, body.project + '.' + stamp + '-' + n)
+      }
+      if (!uiStoreInside(target)) { httpError(res, 400, { ok: false, error: '回收站路径不合法' }); return }
+      if (nodefs.existsSync(target)) {
+        httpError(res, 500, { ok: false, error: '回收站里同名目录过多，未能移入（项目未动）' }); return
+      }
+      nodefs.renameSync(pr.dir, target)
+      // 给人看的相对路径（工作区视角，正斜杠）：ui-projects/.trash/<项目名>.<时间戳>
+      const rel = path.relative(path.dirname(path.resolve(uiStoreRoot())), target).split(path.sep).join('/')
+      httpJson(res, { ok: true, project: body.project, trashedTo: rel })
+    })
 
-}
+    // ── POST /page/duplicate {project,id,name?} → 深拷贝页面，插在原页后面 ──
+    //   新 id（p- + 8 位 base36）/ 默认名 <原名> 副本 / createdAt = updatedAt = 现在；
+    //   内容走 JSON 深拷贝，之后改副本不影响原件；写盘前过严格 schema 校验。
+    reg('/page/duplicate', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const r = uiStoreReadPageAt(body.project, body.id)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      const projectName = body.project
+      const names = uiStorePageNames(projectName, pr.project)
+      let name = ''
+      if (body.name !== undefined && body.name !== null) {
+        name = typeof body.name === 'string' ? body.name.trim() : ''
+        const badName = uiStorePageNameError(name)
+        if (badName) { httpError(res, 400, { ok: false, error: badName, path: 'name' }); return }
+        if (names.indexOf(name) >= 0) { httpError(res, 409, { ok: false, error: '页面名称已存在' }); return }
+      } else {
+        name = uiStoreCopyName(r.page.name, names)
+      }
+      const existing = new Set(uiStorePageIds(projectName))
+      let id = ''
+      for (let n = 0; n < 100; n++) {
+        const cand = 'p-' + uiStoreBase36(8)
+        if (!existing.has(cand)) { id = cand; break }
+      }
+      if (!id) throw new Error('生成页面 id 失败（重试 100 次仍冲突）')
+      // 目标位置要用**写新页之前**的清单算（写完新页它会自己出现在末尾）
+      const before = uiStoreOrderedIds(projectName, pr.project)
+      const at = before.indexOf(r.page.id)
+      const now = uiStoreNow()
+      const copy = JSON.parse(JSON.stringify(r.page))   // 深拷贝：之后改副本不影响原件
+      copy.id = id
+      copy.name = name
+      copy.createdAt = now
+      copy.updatedAt = now
+      const v = uiStoreValidatePage(copy)               // 写盘前严格校验（与 replace 同一条路）
+      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
+      const w = uiStoreWritePage(projectName, copy, null)   // 新文件，没有旧内容可备份
+      try {
+        const order = before.slice()
+        order.splice(at < 0 ? order.length : at + 1, 0, id)
+        pr.project.order = order
+        pr.project.updatedAt = uiStoreNow()
+        uiStoreWriteProject(projectName, pr.project, pr.text)
+      } catch (e) {
+        // project.json 没写成 → 把刚写的新页删掉，别留下「清单里没有、文件却在」的孤儿页
+        try { nodefs.unlinkSync(w.file) } catch (_) {}
+        throw e
+      }
+      httpJson(res, { ok: true, page: copy, rev: w.rev })
+    })
+  }
 
     // ==================== 90-modules.js ====================
 // UI 话布的模块源码路由（自注册）——只发属于本功能的文件
-//   路由 = /api/canvas/ui/<文件名>（ui-canvas.js / ui-view.js = v1；ui-view2.js = v2 新视图）
+//   路由 = /api/canvas/ui/<文件名>
+//   2026-11-26：v1 的 ui-view.js 已删除，只剩 渲染器 ui-canvas.js + v2 视图 ui-view2.js
 function initUiModules(ctx, webServer) {
   // 模块源码：运维/调试用（刷新页面即可拿到最新，无需重启）
-  ;['ui/ui-canvas.js', 'ui/ui-view.js', 'ui/ui-view2.js'].forEach(function (modFile) {
+  ;['ui/ui-canvas.js', 'ui/ui-view2.js'].forEach(function (modFile) {
     ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/' + modFile, handler: async (req, res) => {
       try {
         const srcPath = new URL('../lib/' + modFile, import.meta.url)
@@ -4805,15 +4426,13 @@ function initUiModules(ctx, webServer) {
 
     // ==================== 99-boot.js ====================
 // UI 话布启动：自己去找 webServer 注册路由（壳不参与，删掉本目录不影响别的功能）
+//   2026-11-26：v1（md 版）路由已全部删除，只剩 v2 的 JSON 项目/页面接口
 try {
   const webServer = ctx.get('webServer')
   if (webServer) {
-    initUiHttp(ctx, webServer)
-    initUiProjectHttp(ctx, webServer)
-    initUiRenameHttp(ctx, webServer)
     initUiStoreHttp(ctx, webServer)   // v2：/api/canvas/ui/v2/*（JSON 项目/页面）
-    initUiModules(ctx, webServer)
-    console.log('[collab-canvas] ui-canvas ready, routes = /api/canvas/ui*')
+    initUiModules(ctx, webServer)     // 渲染器 + v2 视图源码
+    console.log('[collab-canvas] ui-canvas(v2) ready, routes = /api/canvas/ui/v2/*')
   } else {
     console.warn('[collab-canvas] ui-canvas: webServer 未就绪，跳过路由注册')
   }

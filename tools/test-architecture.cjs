@@ -49,10 +49,10 @@ HOST_FEATURES.forEach(function (f) {
 
 // ── ② 客户端侧（扁平壳 + features/*.js，由 tools/build-client.cjs 拼装）──
 const CLIENT_SHELL = ['src/client/00-core.js', 'src/client/10-kit.js', 'src/client/20-shell.js']
-const CLIENT_FEATURES = ['src/client/features/doc-canvas.js', 'src/client/features/ui-canvas.js']
+const CLIENT_FEATURES = ['src/client/features/doc-canvas.js', 'src/client/features/ui-canvas-v2.js']
 
 ok(CLIENT_SHELL.every(has), '客户端壳三件（00-core / 10-kit / 20-shell）存在')
-ok(CLIENT_FEATURES.every(has), '客户端两个功能文件存在')
+ok(CLIENT_FEATURES.every(has), '客户端两个功能文件存在（话布文档 + UI 话布 v2）')
 
 if (CLIENT_SHELL.every(has)) {
   const shellClient = strip(CLIENT_SHELL.map(rd).join('\n'))
@@ -65,7 +65,7 @@ if (CLIENT_SHELL.every(has)) {
 
 if (CLIENT_FEATURES.every(has)) {
   const docC = strip(rd('src/client/features/doc-canvas.js'))
-  const uiC = strip(rd('src/client/features/ui-canvas.js'))
+  const uiC = strip(rd('src/client/features/ui-canvas-v2.js'))
   ;['CcvUiCanvasView', 'docRev', '/api/canvas/ui'].forEach(function (k) {
     ok(docC.indexOf(k) < 0, '客户端 doc 功能不得引用 UI 侧：' + k)
   })

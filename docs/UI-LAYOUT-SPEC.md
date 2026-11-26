@@ -52,7 +52,7 @@ root[data-ccv-uiv]
 2. `node tools/dump-tree.cjs` —— 打印窄栏/宽栏 DOM 树 + 模拟点击「图层」「属性」的结果
    - 窄栏：`uiv-hbtn` 两个按钮存在；点「图层」后 `.uiv-layers` 的 `data-on` 变 1；点「属性」后 `.uiv-compose` 变 1
    - 宽栏：`.uiv-strip.l` / `.uiv-strip.r` 收起时存在、展开时不在 DOM 里（或 display:none 可断言）
-3. `node tools/test-ui-selfuse.cjs`（22 条，必须全绿）
+3. `node tools/test-ui-v2-view.cjs`（v2 视图 101 条，必须全绿）
 4. `node tools/test-all.cjs`（当前 30 份 / 1,371 断言，必须全绿且不减少）
 5. CSS 花括号配平（`ensureCss` 内 `{` 数 == `}` 数）——写进自用冒烟
 

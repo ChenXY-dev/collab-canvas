@@ -498,7 +498,7 @@ function mountView() {
   docEl.body.appendChild(host)
   var calls = {
     patch: [], replace: [], nav: [], create: [], rename: [], del: [],
-    reorder: [], export: [], dirty: []
+    reorder: [], export: [], dirty: [], dup: []
   }
   var view = V2.mount(host, {
     project: { name: '远程插件', size: [400, 900], platform: 'web' },
@@ -513,7 +513,8 @@ function mountView() {
       onDeletePage: function (id) { calls.del.push(id) },
       onReorderPages: function (ids) { calls.reorder.push(ids) },
       onExport: function (f) { calls.export.push(f) },
-      onDirtyChange: function (b) { calls.dirty.push(b) }
+      onDirtyChange: function (b) { calls.dirty.push(b) },
+      onDuplicatePage: function (id) { calls.dup.push(id) }
     }
   })
   return {
@@ -578,7 +579,7 @@ eq(qa('.ccv2-pages [data-ccv2-page]').length, 2, '左栏页面列表项数 = pag
 ok(hasClass(pageRow('p-a'), 'is-active'), '当前页在列表里高亮')
 ok(qa('.ccv2-lrow').length >= 6, '图层树列出根 + 全部节点（' + qa('.ccv2-lrow').length + ' 行）')
 ok(!!elOf('root.c1', ctx.frame) && !!elOf('root.title', ctx.frame), '画布用 ui-canvas 渲染出了节点（data-ui-path 就位）')
-ok(!!q('.ccv2-empty'), '未选中时右栏给空态提示')
+ok(!!q('.ccv2-fld[data-ccv2-fld="page.name"]'), '未选中时右栏显示「页面」属性面板（不是空白态）')
 eq(txt(q('.ccv2-save')), '已保存', '保存状态初始为「已保存」')
 ok(qa('.ccv2-zoom').length >= 5, '缩放条有 25/50/100/200/适应宽度')
 
@@ -819,6 +820,59 @@ ok(typeof dark.view.destroy === 'function', '返回的句柄带 destroy')
 ok(typeof dark.view.getPage === 'function', '返回的句柄带 getPage（客户端取当前编辑态）')
 dark.view.destroy()
 docEl.body.removeAttribute('data-ds-dark-theme')
+
+// ── ⑪ 页面属性面板（无选中时）+ 页面复制（⧉）────────────────────────
+G('⑪ 页面属性面板：名称/尺寸/平台/纸面/备注 → onReplace；⧉ → onDuplicatePage')
+var extra = mountView()
+function xq(sel) { return extra.host.querySelector(sel) }
+function xls(sel) { return extra.host.querySelectorAll(sel) }
+var xName = xq('.ccv2-fld[data-ccv2-fld="page.name"] input')
+ok(!!xName, '没有选中元素时右栏显示「页面」属性（页面名输入框）')
+eq(xName ? xName.value : null, '设置页', '页面名初值 = 当前页名')
+ok(!!xq('.ccv2-fld[data-ccv2-fld="page.notes"] textarea'), '页面属性里有「备注」多行文本框')
+var xW = xq('.ccv2-fld[data-ccv2-fld="page.w"] input')
+var xH = xq('.ccv2-fld[data-ccv2-fld="page.h"] input')
+ok(!!xW && !!xH && xW.value === '' && xH.value === '', '尺寸初值留空（留空 = 继承项目尺寸）')
+if (xName) {
+  xName.value = '设置页 改'
+  xName.fire('keydown', mkEv({ key: 'Enter' }))
+}
+var xRep = extra.calls.replace.length ? extra.calls.replace[extra.calls.replace.length - 1] : null
+ok(!!xRep && xRep.id === 'p-a' && xRep.name === '设置页 改', '改页面名 → onReplace 交来整页 spec（name 生效）')
+eq(extra.calls.rename.length, 0, '页面属性改名走 replace，不再重复走 onRenamePage')
+if (xW) {
+  xW.value = '420'
+  xW.fire('keydown', mkEv({ key: 'Enter' }))
+}
+xRep = extra.calls.replace.length ? extra.calls.replace[extra.calls.replace.length - 1] : null
+eq(xRep && JSON.stringify(xRep.size), JSON.stringify([420, 900]), '改宽 → onReplace spec.size = [420,900]（高仍继承项目 900）')
+var xPlatform = xq('.ccv2-fld[data-ccv2-fld="page.platform"] select')
+ok(!!xPlatform && xPlatform.value === '', '平台初值为「继承项目」')
+if (xPlatform) { xPlatform.value = 'ios'; xPlatform.fire('change') }
+xRep = extra.calls.replace.length ? extra.calls.replace[extra.calls.replace.length - 1] : null
+eq(xRep && xRep.platform, 'ios', '改平台 → onReplace spec.platform = ios')
+var xPaper = xq('.ccv2-fld[data-ccv2-fld="page.paper"] select')
+if (xPaper) { xPaper.value = 'dark'; xPaper.fire('change') }
+xRep = extra.calls.replace.length ? extra.calls.replace[extra.calls.replace.length - 1] : null
+eq(xRep && xRep.paper, 'dark', '改纸面 → onReplace spec.paper = dark')
+eq(q('.ccv2-paper').getAttribute('data-paper'), 'dark', '纸面立刻本地生效（不等写盘回包）')
+var xNotes = xq('.ccv2-fld[data-ccv2-fld="page.notes"] textarea')
+if (xNotes) {
+  xNotes.value = '开关默认开着\n和线上一致'
+  xNotes.fire('blur')
+}
+xRep = extra.calls.replace.length ? extra.calls.replace[extra.calls.replace.length - 1] : null
+eq(xRep && JSON.stringify(xRep.notes), JSON.stringify(['开关默认开着', '和线上一致']), '改备注 → onReplace spec.notes = 行数组')
+ok(!!xq('[data-ccv2-page="p-b"] [data-ccv2-act="dup"]'), '页面行有「⧉」复制按钮')
+fireOn(xq('[data-ccv2-page="p-b"] [data-ccv2-act="dup"]'), 'click')
+eq(JSON.stringify(extra.calls.dup), JSON.stringify(['p-b']), '点「⧉」→ onDuplicatePage(p-b)')
+// 选中元素后右栏回到元素属性；点左栏「页面」标题回到页面属性
+clickCanvas(extra, 'root.title')
+ok(!!xq('.ccv2-fld[data-ccv2-fld="text"]'), '选中元素 → 右栏显示元素属性')
+fireOn(xq('[data-ccv2-sec="pages"]'), 'click')
+ok(!!xq('.ccv2-fld[data-ccv2-fld="page.name"]'), '点左栏「页面」标题 → 右栏回到页面属性')
+eq(xls('.ccv2-sel').length, 0, '点「页面」标题时顺便取消元素选中')
+extra.view.destroy()
 
 // ══════════════════════════════════════════════════════════════════════
 // 五、小工具：CSS 规则取背景色 / 亮度 / 对比度

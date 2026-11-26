@@ -12,9 +12,9 @@
 // 断言（对应计划第 8 节）：
 //   1. 包装唯一：__ModuleLoader__.load( / exports.apply = apply 各恰好 1 次
 //   2. 壳不含功能符号：00-core / 10-kit / 20-shell 里没有功能专有标识符
-//   3. 功能互不引用：doc-canvas 不碰 UI 话布、ui-canvas 不碰文档符号
+//   3. 功能互不引用：doc-canvas 不碰 UI 话布、ui-canvas-v2 不碰文档符号
 //   4. 降级可运行：assemble({exclude:[ui]}) 后 apply 成功、首页只有 1 张卡、views.ui 为 undefined
-//   5. hook 数量钉死：CcvFeatureTab 3 个、CcvUiCanvasView 4 个，且都在首个 return 之前
+//   5. hook 数量钉死：CcvFeatureTab 3 个、CcvUiCanvasV2View 4 个，且都在首个 return 之前
 'use strict'
 const fs = require('fs')
 const path = require('path')
@@ -54,7 +54,7 @@ PARTS.forEach(function (p) {
    2. 壳不含功能符号
    ══════════════════════════════════════════════════════════════════════ */
 console.log('\n══ 2. 壳里不许出现功能符号 ══')
-const SHELL_FORBIDDEN = ['CcvUiCanvasView', 'docRev', 'htmlToMd', 'mdToHtml', 'draftSet']
+const SHELL_FORBIDDEN = ['CcvUiCanvasV2View', 'docRev', 'htmlToMd', 'mdToHtml', 'draftSet']
 ;['src/client/00-core.js', 'src/client/10-kit.js', 'src/client/20-shell.js'].forEach(function (rel) {
   const code = read(rel)
   const found = SHELL_FORBIDDEN.filter(function (k) { return code.indexOf(k) >= 0 })
@@ -65,14 +65,14 @@ const SHELL_FORBIDDEN = ['CcvUiCanvasView', 'docRev', 'htmlToMd', 'mdToHtml', 'd
    3. 功能互不引用
    ══════════════════════════════════════════════════════════════════════ */
 console.log('\n══ 3. 功能互不引用 ══')
-const DOC_FORBIDDEN = ['CcvUiCanvasView', 'docRev', '/api/canvas/ui']
+const DOC_FORBIDDEN = ['CcvUiCanvasV2View', 'docRev', '/api/canvas/ui']
 const UI_FORBIDDEN = ['htmlToMd', 'mdToHtml', 'draftSet', 'ccvOpenDoc', 'CcvRow', 'ccvFetchGroups']
 const docCode = read('src/client/features/doc-canvas.js')
-const uiCode = read('src/client/features/ui-canvas.js')
+const uiCode = read('src/client/features/ui-canvas-v2.js')
 const docFound = DOC_FORBIDDEN.filter(function (k) { return docCode.indexOf(k) >= 0 })
 ok('doc-canvas 不碰 UI 话布（' + DOC_FORBIDDEN.join('/') + '）', docFound.length === 0, '发现：' + docFound.join(', '))
 const uiFound = UI_FORBIDDEN.filter(function (k) { return uiCode.indexOf(k) >= 0 })
-ok('ui-canvas 不碰文档符号（' + UI_FORBIDDEN.join('/') + '）', uiFound.length === 0, '发现：' + uiFound.join(', '))
+ok('ui-canvas-v2 不碰文档符号（' + UI_FORBIDDEN.join('/') + '）', uiFound.length === 0, '发现：' + uiFound.join(', '))
 
 /* ══════════════════════════════════════════════════════════════════════
    4. 降级构建可运行（假 window 真装载）
@@ -219,8 +219,8 @@ function renderDeep(node, errors, depth) {
   })
 }
 
-const downgraded = assemble({ exclude: ['src/client/features/ui-canvas.js'] })
-ok('降级产物里没有 UI 话布视图', downgraded.source.indexOf('CcvUiCanvasView') < 0)
+const downgraded = assemble({ exclude: ['src/client/features/ui-canvas-v2.js'] })
+ok('降级产物里没有 UI 话布视图', downgraded.source.indexOf('CcvUiCanvasV2View') < 0)
 ok('降级产物仍然只有一个模块包装', countOf(downgraded.source, '__ModuleLoader__.load(') === 1)
 
 const d = loadClient(downgraded.source)
@@ -326,15 +326,15 @@ function hookInfo(body) {
 }
 
 const shellCode = read('src/client/20-shell.js')
-const uiCode2 = read('src/client/features/ui-canvas.js')
+const uiCode2 = read('src/client/features/ui-canvas-v2.js')
 const tabBody = componentBody(shellCode, 'function CcvFeatureTab(props) {')
-const uiBody = componentBody(uiCode2, 'function CcvUiCanvasView() {')
+const uiBody = componentBody(uiCode2, 'function CcvUiCanvasV2View() {')
 const tabHooks = tabBody ? hookInfo(tabBody) : null
 const uiHooks = uiBody ? hookInfo(uiBody) : null
 ok('CcvFeatureTab 恰好 3 个 hook', !!tabHooks && tabHooks.count === 3, tabHooks ? ('实际 ' + tabHooks.count) : '找不到组件')
 ok('CcvFeatureTab 的 hook 都在首个 return 之前', !!tabHooks && tabHooks.allBefore)
-ok('CcvUiCanvasView 恰好 4 个 hook', !!uiHooks && uiHooks.count === 4, uiHooks ? ('实际 ' + uiHooks.count) : '找不到组件')
-ok('CcvUiCanvasView 的 hook 都在首个 return 之前', !!uiHooks && uiHooks.allBefore)
+ok('CcvUiCanvasV2View 恰好 4 个 hook', !!uiHooks && uiHooks.count === 4, uiHooks ? ('实际 ' + uiHooks.count) : '找不到组件')
+ok('CcvUiCanvasV2View 的 hook 都在首个 return 之前', !!uiHooks && uiHooks.allBefore)
 
 console.log('\n' + '─'.repeat(32))
 console.log('  客户端三分验收：' + pass + ' 通过 / ' + fail + ' 失败')

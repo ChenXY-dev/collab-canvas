@@ -681,6 +681,40 @@
     }
   }
 
+  // ══ 补功能：项目重命名 / 项目删除（回收站）/ 页面复制 ═══════════════════
+  //   2026-11-26 补的三件小功能，全部复用上面的校验 / 原子写 / 备份三件套
+  //   （旧接口一个字节没动，纯追加）：
+  //     · rename  改目录名 + 同步 project.json.name（规范：项目名 = 目录名，两处必须一致）
+  //     · delete  整目录移进 ui-projects/.trash/<项目名>.<YYYYMMDD-HHmmss>/（不硬删）
+  //     · copy    深拷贝页面 JSON → 新 id / 新名字 / 新时间，order 插在原页后面
+  const UI_STORE_TRASH_DIR = '.trash'
+
+  // 回收站目录名里的时间戳：YYYYMMDD-HHmmss（定宽 → 字典序 = 时间序）
+  function uiStoreTrashStamp() {
+    const d = new Date()
+    return '' + d.getFullYear() + uiStorePad(d.getMonth() + 1) + uiStorePad(d.getDate())
+      + '-' + uiStorePad(d.getHours()) + uiStorePad(d.getMinutes()) + uiStorePad(d.getSeconds())
+  }
+
+  // 复制页的默认名：<原名> 副本；重名再加 2/3…（页名上限 80：原名太长先截原名，
+  //   别让「复制」造出一个自己都不合法的页名）
+  function uiStoreCopyName(base, names) {
+    const src = String(base == null ? '' : base).trim() || '页面'
+    for (let n = 0; n < 1000; n++) {
+      const suffix = n === 0 ? ' 副本' : ' 副本 ' + (n + 1)
+      let head = src
+      if (head.length > UI_STORE_NAME_MAX - suffix.length) {
+        head = head.slice(0, Math.max(1, UI_STORE_NAME_MAX - suffix.length))
+      }
+      // 截断别切在代理对中间：留半个 UTF-16 代理项 = 坏名字
+      if (head.length && /[\uD800-\uDBFF]/.test(head.charAt(head.length - 1))) head = head.slice(0, -1)
+      head = head.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+      const cand = head + suffix
+      if (names.indexOf(cand) < 0 && !uiStorePageNameError(cand)) return cand
+    }
+    return '页面 副本 ' + uiStoreBase36(4)
+  }
+
   function initUiStoreHttp(ctx, webServer) {
     function reg(suffix, method, fn) {
       ctx.effect(() => webServer.register({ kind: 'exact', path: UI_STORE_BASE + suffix, handler: async (req, res) => {
@@ -1074,5 +1108,128 @@
         project: { name: projectName, size: pr.project.size.slice(), platform: pr.project.platform },
         pages: pagesOut,
       })
+    })
+
+    // ══ 补功能：项目重命名 / 项目删除（回收站）/ 页面复制 ═════════════════
+    // ── POST /project/rename {project,name} → 改目录名 + project.json.name ──
+    //   先校验（新名合法、目标目录没被占）再动盘；目录改名成功后 project.json 写失败
+    //   → 把目录名改回去，绝不留下「名字对不上」的项目。
+    //   重名 409 / 非法名 400 / 项目不存在 404 / 改成同名 = 无操作（不写盘、不留备份）。
+    reg('/project/rename', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      if (typeof body.name !== 'string') {
+        httpError(res, 400, { ok: false, error: '缺 name 字段（应为新项目名，字符串）' }); return
+      }
+      const name = body.name.trim()
+      const badName = uiProjectNameError(name)
+      if (badName) { httpError(res, 400, { ok: false, error: badName }); return }
+      if (name === body.project) {
+        // 改成同名 = 无操作：不写盘也不留备份（「点保存但没改」不该产生副作用）
+        httpJson(res, { ok: true, project: name, projectMeta: pr.project, rev: uiSaveRev(pr.text) })
+        return
+      }
+      const oldDir = pr.dir
+      const newDir = path.join(uiStoreRoot(), name)
+      if (!uiStoreInside(newDir)) { httpError(res, 400, { ok: false, error: '项目路径不合法' }); return }
+      // Windows 大小写不敏感：只改大小写时 newDir 看起来「已存在」，要放行
+      const sameDir = path.resolve(oldDir).toLowerCase() === path.resolve(newDir).toLowerCase()
+      if (!sameDir && nodefs.existsSync(newDir)) { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
+      nodefs.renameSync(oldDir, newDir)
+      try {
+        pr.project.name = name
+        pr.project.updatedAt = uiStoreNow()
+        const w = uiStoreWriteProject(name, pr.project, pr.text)
+        httpJson(res, { ok: true, project: name, projectMeta: pr.project, rev: w.rev })
+      } catch (e) {
+        // 目录名改了、project.json 没写成 → 目录名改回去（旧内容还在，项目仍是可用的）
+        try { if (!nodefs.existsSync(oldDir) && nodefs.existsSync(newDir)) nodefs.renameSync(newDir, oldDir) } catch (_) {}
+        throw e
+      }
+    })
+
+    // ── POST /project/delete {project} → 不硬删：整目录移进 ui-projects/.trash/ ──
+    //   回收站路径：.trash/<项目名>.<YYYYMMDD-HHmmss>[-2]/（同一秒删同名项目也不互相覆盖）。
+    //   /projects 只扫一级目录且跳过 . 开头的名字 → .trash 永远不会被当成项目（旧逻辑 ✓）。
+    reg('/project/delete', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      // 空 / 缺 project 一律 400：不猜「默认项目」这种目标（删错比报错糟）
+      if (typeof body.project !== 'string' || !body.project.trim()) {
+        httpError(res, 400, { ok: false, error: '缺 project 字段（应为项目名；空值 / 默认项目不可删除）' }); return
+      }
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const trashRoot = path.join(uiStoreRoot(), UI_STORE_TRASH_DIR)
+      nodefs.mkdirSync(trashRoot, { recursive: true })
+      const stamp = uiStoreTrashStamp()
+      let target = path.join(trashRoot, body.project + '.' + stamp)
+      for (let n = 2; nodefs.existsSync(target) && n < 100; n++) {
+        target = path.join(trashRoot, body.project + '.' + stamp + '-' + n)
+      }
+      if (!uiStoreInside(target)) { httpError(res, 400, { ok: false, error: '回收站路径不合法' }); return }
+      if (nodefs.existsSync(target)) {
+        httpError(res, 500, { ok: false, error: '回收站里同名目录过多，未能移入（项目未动）' }); return
+      }
+      nodefs.renameSync(pr.dir, target)
+      // 给人看的相对路径（工作区视角，正斜杠）：ui-projects/.trash/<项目名>.<时间戳>
+      const rel = path.relative(path.dirname(path.resolve(uiStoreRoot())), target).split(path.sep).join('/')
+      httpJson(res, { ok: true, project: body.project, trashedTo: rel })
+    })
+
+    // ── POST /page/duplicate {project,id,name?} → 深拷贝页面，插在原页后面 ──
+    //   新 id（p- + 8 位 base36）/ 默认名 <原名> 副本 / createdAt = updatedAt = 现在；
+    //   内容走 JSON 深拷贝，之后改副本不影响原件；写盘前过严格 schema 校验。
+    reg('/page/duplicate', 'POST', async (req, res) => {
+      const body = await uiStoreReadBody(req, res)
+      if (!body) return
+      const pr = uiStoreLoadProject(body.project)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const r = uiStoreReadPageAt(body.project, body.id)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      const projectName = body.project
+      const names = uiStorePageNames(projectName, pr.project)
+      let name = ''
+      if (body.name !== undefined && body.name !== null) {
+        name = typeof body.name === 'string' ? body.name.trim() : ''
+        const badName = uiStorePageNameError(name)
+        if (badName) { httpError(res, 400, { ok: false, error: badName, path: 'name' }); return }
+        if (names.indexOf(name) >= 0) { httpError(res, 409, { ok: false, error: '页面名称已存在' }); return }
+      } else {
+        name = uiStoreCopyName(r.page.name, names)
+      }
+      const existing = new Set(uiStorePageIds(projectName))
+      let id = ''
+      for (let n = 0; n < 100; n++) {
+        const cand = 'p-' + uiStoreBase36(8)
+        if (!existing.has(cand)) { id = cand; break }
+      }
+      if (!id) throw new Error('生成页面 id 失败（重试 100 次仍冲突）')
+      // 目标位置要用**写新页之前**的清单算（写完新页它会自己出现在末尾）
+      const before = uiStoreOrderedIds(projectName, pr.project)
+      const at = before.indexOf(r.page.id)
+      const now = uiStoreNow()
+      const copy = JSON.parse(JSON.stringify(r.page))   // 深拷贝：之后改副本不影响原件
+      copy.id = id
+      copy.name = name
+      copy.createdAt = now
+      copy.updatedAt = now
+      const v = uiStoreValidatePage(copy)               // 写盘前严格校验（与 replace 同一条路）
+      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
+      const w = uiStoreWritePage(projectName, copy, null)   // 新文件，没有旧内容可备份
+      try {
+        const order = before.slice()
+        order.splice(at < 0 ? order.length : at + 1, 0, id)
+        pr.project.order = order
+        pr.project.updatedAt = uiStoreNow()
+        uiStoreWriteProject(projectName, pr.project, pr.text)
+      } catch (e) {
+        // project.json 没写成 → 把刚写的新页删掉，别留下「清单里没有、文件却在」的孤儿页
+        try { nodefs.unlinkSync(w.file) } catch (_) {}
+        throw e
+      }
+      httpJson(res, { ok: true, page: copy, rev: w.rev })
     })
   }

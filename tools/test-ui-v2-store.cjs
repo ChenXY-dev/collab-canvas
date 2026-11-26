@@ -61,7 +61,7 @@ function loadKernel(base) {
 
 // 与 tools/test-ui-projects.cjs 同一办法：把真实宿主源码拼成一个闭包，new Function 执行
 function loadHostFeature(docsPath, projectsPath) {
-  const need = ['00-bind.js', '10-save.js', '20-projects.js', '40-store.js', '80-http.js']
+  const need = ['00-bind.js', '10-save.js', '15-project-name.js', '40-store.js']
   const missing = need.filter(function (f) { return !fs.existsSync(path.join(ROOT, HOST_DIR, f)) })
   if (missing.length) throw new Error('缺少源文件：' + missing.join(', '))
   const routes = {}
@@ -115,8 +115,6 @@ function loadHostFeature(docsPath, projectsPath) {
     return fs.readFileSync(path.join(ROOT, HOST_DIR, f), 'utf8')
   }).join('\n') + `
 ; return {
-  initUiHttp: typeof initUiHttp === 'function' ? initUiHttp : null,
-  initUiProjectHttp: typeof initUiProjectHttp === 'function' ? initUiProjectHttp : null,
   initUiStoreHttp: typeof initUiStoreHttp === 'function' ? initUiStoreHttp : null,
   uiSaveRev: typeof uiSaveRev === 'function' ? uiSaveRev : null,
   fields: typeof UI_STORE_FIELDS_BY_TYPE === 'object' ? UI_STORE_FIELDS_BY_TYPE : null,
@@ -129,8 +127,7 @@ function loadHostFeature(docsPath, projectsPath) {
   const safeSrc = src.replace(/import\.meta\.url/g, JSON.stringify('file:///stub/dist/host.js'))
   const api = new Function('ctx', 'k', 'nodefs', 'path', 'console', 'process', safeSrc)(ctx, k, fs, path, console, process)
   if (!api || !api.initUiStoreHttp) throw new Error('40-store.js 没有导出 initUiStoreHttp')
-  api.initUiHttp(ctx, fakeWS)
-  api.initUiProjectHttp(ctx, fakeWS)
+  // 2026-11-26：v1 路由已删除，只剩 v2 存储这一棵
   api.initUiStoreHttp(ctx, fakeWS)
   return { routes: routes, api: api }
 }
@@ -215,14 +212,6 @@ async function main() {
   Object.keys(V2_ROUTES).forEach(function (key) {
     ok(typeof routes[V2_ROUTES[key]] === 'function', '注册了 ' + V2_ROUTES[key])
   })
-  ok(typeof routes['/api/canvas/ui/projects'] === 'function', 'v1 /api/canvas/ui/projects 照旧注册（没被 v2 顶掉）')
-  ok(typeof routes['/api/canvas/ui/project'] === 'function', 'v1 /api/canvas/ui/project 照旧注册')
-  ok(typeof routes['/api/canvas/ui/docs'] === 'function', 'v1 /api/canvas/ui/docs 照旧注册')
-  const v1List0 = await get(routes, '/api/canvas/ui/projects')
-  ok(v1List0.status === 200 && v1List0.json && Array.isArray(v1List0.json.projects), 'v1 /projects 仍按老形状回 {ok,projects}（HTTP ' + v1List0.status + '）')
-  ok(v1List0.json && v1List0.json.projects[0] && v1List0.json.projects[0].title === '默认项目',
-    'v1 /projects 默认项目 title 照旧（证明 v1 handler 一个字节没变）')
-
   const ping = await get(routes, V2_ROUTES.ping)
   eq(ping.status, 200, 'GET /v2/ping → 200')
   eq(JSON.stringify(ping.json), JSON.stringify({ ok: true, version: 2 }), 'GET /v2/ping → {ok:true,version:2}')
@@ -790,10 +779,6 @@ async function main() {
     eq(smokeBad.status, 400, '[真 HTTP] 非法字段 → 400')
     eq(smokeBad.json && smokeBad.json.path, 'root.children[0].src', '[真 HTTP] 400 带 path')
 
-    const smokeV1 = await httpJsonReq('GET', '/api/canvas/ui/projects')
-    eq(smokeV1.status, 200, '[真 HTTP] v1 /api/canvas/ui/projects 照旧 200（新老并存）')
-    ok(smokeV1.json && Array.isArray(smokeV1.json.projects) && smokeV1.json.projects[0] && 'title' in smokeV1.json.projects[0],
-      '[真 HTTP] v1 /projects 仍返回 v1 形状')
   } finally {
     await new Promise(function (resolve) { server.close(resolve) })
   }

@@ -76,7 +76,14 @@ eq(UI.parseScreenList('').length, 0, '空文档 → 空')
 eq(UI.parseScreenList('## 页面清单\n| a | b |\n|---|---|\n').length, 0, '只有表头 → 空')
 
 // ⑦ 真实样本文件
-const real = fs.readFileSync(path.join(WS, 'canvas-docs', 'UI-示例-第一个交接样本.md'), 'utf8')
+// 2026-11-23：文档已归到「UI话布」项目目录 → 两处都找（项目优先，根目录兼容旧布局）
+const realCandidates = [
+  path.join(WS, 'canvas-docs', 'UI话布', 'UI-示例-第一个交接样本.md'),
+  path.join(WS, 'canvas-docs', 'UI-示例-第一个交接样本.md')
+]
+const realPath = realCandidates.filter(function (f) { return fs.existsSync(f) })[0]
+if (!realPath) { console.log('  X 找不到 UI-示例-第一个交接样本.md'); process.exit(1) }
+const real = fs.readFileSync(realPath, 'utf8')
 const realList = UI.parseScreenList(real)
 ok(realList.length >= 2, '真实样本读出 ' + realList.length + ' 行屏清单')
 ok(realList[0].id === 'settings', '真实样本第一行是 settings')

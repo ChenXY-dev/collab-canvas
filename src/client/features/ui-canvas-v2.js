@@ -11,6 +11,13 @@
     //    window.__ccvUi2.mount(el, { project, pages, page, callbacks })
     //      → { refresh(page), destroy(), getPage(), setZoom(v) }
     //    视图只交回调、不发请求、不落盘；写盘与冲突处理全在这里。
+    //    回调：onPatch / onReplace / onNavigate / onCreatePage / onRenamePage /
+    //          onDeletePage / onReorderPages / onExport / onDirtyChange /
+    //          onDuplicatePage（左栏页面行「⧉」→ POST /v2/page/duplicate）
+    //
+    //  项目级操作（项目行「⋯」菜单，2026-11-26 补）：
+    //    rename → POST /v2/project/rename {project,name}（成功后刷新列表并保持选中）
+    //    delete → POST /v2/project/delete {project}（二次确认；宿主移到 .trash，可人工恢复）
     //
     //  数据流（唯一写盘路径）：
     //    视图本地编辑态 ──onPatch(ops)/onReplace(spec)──▶ 写队列（300ms 防抖 + 单飞）
@@ -28,7 +35,7 @@
     //    · 任何错误都要在界面上看得见（红条 + 重试），绝不只在 console 里咽掉
     // ══════════════════════════════════════════════════════════════════
 
-    var EXPECT_VIEW2_VERSION = 'v2-2026-11-25'
+    var EXPECT_VIEW2_VERSION = 'v2-2026-11-26'
     var UI2_API_BASE = '/api/canvas/ui/v2'
     var UI2_RENDERER_URL = '/api/canvas/ui/ui-canvas.js'
     var UI2_VIEW_URL = '/api/canvas/ui/ui-view2.js'
@@ -110,6 +117,18 @@
       if (status === 400) return msg || '请求不合法（400）'
       if (status >= 500) return '宿主出错了（' + status + '）：' + msg
       return msg || '未知错误'
+    }
+
+    // 项目级操作的错误文案：409 重名 / 400 非法名 / 404 找不到 都要说人话
+    function ccvUi2ProjectError(e, action) {
+      var status = Number((e && e.status) || 0)
+      var data = (e && e.data) || null
+      var detail = data && data.error ? String(data.error) : ''
+      var verb = action === 'delete' ? '删除' : (action === 'rename' ? '改名' : '操作')
+      if (status === 409) return '项目名重复了（409），换一个名字再试' + (detail ? '：' + detail : '')
+      if (status === 400) return '项目名不合法（400）' + (detail ? '：' + detail : '，换个名字试试')
+      if (status === 404) return '要' + verb + '的项目找不到了（404），可能已被删除'
+      return ccvUi2FriendlyError(e)
     }
 
     // ── 纯工具 ───────────────────────────────────────────────────────
@@ -599,6 +618,26 @@
         padding: '6px', borderRadius: '8px', background: 'rgba(127,127,127,.08)',
       },
       formErr: { color: '#b91c1c', fontSize: '12px' },
+      menuWrap: { position: 'relative', display: 'inline-flex', alignItems: 'center' },
+      menu: {
+        position: 'absolute', top: '30px', left: '0', zIndex: 30, minWidth: '168px',
+        display: 'flex', flexDirection: 'column', gap: '2px', padding: '4px',
+        borderRadius: '8px', border: '1px solid rgba(127,127,127,.35)',
+        background: 'var(--dsw-alias-bg-layer-0, #ffffff)', color: 'inherit',
+        boxShadow: '0 10px 28px rgba(16,24,40,.18)',
+      },
+      menuItem: {
+        display: 'flex', alignItems: 'center', gap: '6px', width: '100%', textAlign: 'left',
+        padding: '6px 10px', border: '0', borderRadius: '6px', background: 'transparent',
+        color: 'inherit', font: '12px/1.4 system-ui,sans-serif', cursor: 'pointer',
+      },
+      menuItemDanger: { color: '#dc2626' },
+      inlineErr: { color: '#b91c1c', fontSize: '12px', maxWidth: '360px' },
+      confirmRow: {
+        display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap',
+        padding: '6px 10px', borderRadius: '8px', background: 'rgba(220,38,38,.07)',
+        border: '1px solid rgba(220,38,38,.35)', font: '12px/1.6 system-ui,sans-serif',
+      },
       small: { fontSize: '11px', opacity: '.7' },
     }
 
@@ -622,6 +661,7 @@
         notice: '',                  // 顶部提示（409）
         conflict: null,
         form: ccvUi2InitialForm(),
+        projUI: { menu: false, rename: false, del: false, name: '', err: '' },
         busy: false,
       }
     }
@@ -735,14 +775,28 @@
           var list = (res && res.projects) || []
           C.projects = list
           upd({ projects: list })
-          var want = C.project
           var pick = ''
-          for (var i = 0; i < list.length; i++) {
-            if (list[i] && list[i].name === want) { pick = want; break }
+          if (opts.selectIndex != null && list.length) {
+            // 删除项目后：按原位置选「下一个」，删的是最后一个就退回上一个
+            var at = Math.floor(Number(opts.selectIndex))
+            if (!isFinite(at) || at < 0) at = 0
+            if (at > list.length - 1) at = list.length - 1
+            pick = list[at] && list[at].name ? list[at].name : ''
+          } else {
+            var want = C.project
+            for (var i = 0; i < list.length; i++) {
+              if (list[i] && list[i].name === want) { pick = want; break }
+            }
+            if (!pick && list.length) pick = list[0].name
           }
-          if (!pick && list.length) pick = list[0].name
           if (!pick) {
-            upd({ phase: 'noProject', project: '', pages: [] })
+            C.project = ''
+            C.pages = []
+            C.page = null
+            C.pageFolded = null
+            C.pageId = ''
+            destroyView()
+            upd({ phase: 'noProject', project: '', pages: [], pageId: '', projects: list })
             return null
           }
           if (opts.autoSelect === false) return null
@@ -776,6 +830,7 @@
         upd({
           phase: 'load', project: name, projectInfo: info, pages: [], pageId: '',
           error: '', notice: '', conflict: null, form: ccvUi2InitialForm(),
+          projUI: { menu: false, rename: false, del: false, name: '', err: '' },
         })
         return loadPages({ select: C.lastPage[name] || '' })
       }
@@ -909,6 +964,7 @@
           onDeletePage: function (id) { deletePage(id) },
           onReorderPages: function (ids) { reorderPages(ids) },
           onExport: function (format) { exportProject(format) },
+          onDuplicatePage: function (id) { duplicatePage(id) },
           onDirtyChange: function (dirty) {
             C.viewDirty = !!dirty
             upd({ viewDirty: !!dirty })
@@ -971,6 +1027,108 @@
           upd({ busy: false })
         }, function (e) {
           upd({ busy: false, error: ccvUi2FriendlyError(e) })
+        })
+      }
+
+      function duplicatePage(id) {
+        var project = C.project
+        id = String(id || '')
+        if (!project || !id) return Promise.resolve()
+        if (C.queue) { try { C.queue.flush() } catch (_) {} }
+        upd({ busy: true, error: '' })
+        return ccvUi2PostJson('/page/duplicate', { project: project, id: id }).then(function (res) {
+          if (C.dead) return null
+          var page = (res && res.page) || null
+          var newId = page && page.id ? String(page.id) : ''
+          if (newId) C.lastPage[project] = newId
+          return loadPages({ select: newId || '' })
+        }).then(function () {
+          upd({ busy: false })
+        }, function (e) {
+          upd({ busy: false, error: ccvUi2FriendlyError(e) })
+        })
+      }
+
+      // ── 项目「⋯」菜单：重命名 / 删除（删除 = 移到 .trash，可人工恢复）──
+      function patchProjUI(p) {
+        setSt(function (prev) {
+          return Object.assign({}, prev, { projUI: Object.assign({}, prev.projUI, p) })
+        })
+      }
+      function openProjectMenu() {
+        if (C.dead || !C.project) return
+        patchProjUI({ menu: !state.projUI.menu, rename: false, del: false, err: '' })
+      }
+      function startProjectRename() {
+        if (!C.project) return
+        patchProjUI({ menu: false, rename: true, del: false, name: C.project, err: '' })
+      }
+      function startProjectDelete() {
+        if (!C.project) return
+        patchProjUI({ menu: false, rename: false, del: true, err: '' })
+      }
+      function cancelProjectUI() {
+        patchProjUI({ menu: false, rename: false, del: false, err: '' })
+      }
+      function submitProjectRename(raw) {
+        var oldName = C.project
+        var name = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim()
+        if (!oldName) return Promise.resolve()
+        if (!name) { patchProjUI({ err: '项目名不能为空' }); return Promise.resolve() }
+        if (name === oldName) { cancelProjectUI(); return Promise.resolve() }
+        if (C.queue) { try { C.queue.flush() } catch (_) {} }
+        upd({ busy: true })
+        return ccvUi2PostJson('/project/rename', { project: oldName, name: name }).then(function (res) {
+          if (C.dead) return null
+          var pj = res && res.project
+          var newName = typeof pj === 'string' ? pj : (pj && pj.name ? String(pj.name) : name)
+          var last = C.lastPage[oldName] || ''
+          delete C.lastPage[oldName]
+          C.lastPage[newName] = last
+          C.project = newName
+          cancelProjectUI()
+          // 刷新项目列表并保持选中（新名字）：先只拉列表，再按新名字进项目
+          return loadProjects({ autoSelect: false }).then(function () {
+            if (C.dead) return null
+            return selectProject(newName)
+          })
+        }).then(function () {
+          if (C.dead) return
+          upd({ busy: false })
+        }, function (e) {
+          if (C.dead) return
+          upd({ busy: false })
+          patchProjUI({ err: ccvUi2ProjectError(e, 'rename') })
+        })
+      }
+      function confirmProjectDelete() {
+        var project = C.project
+        if (!project) return Promise.resolve()
+        var at = -1
+        for (var i = 0; i < (C.projects || []).length; i++) {
+          if (C.projects[i] && C.projects[i].name === project) { at = i; break }
+        }
+        if (C.queue) { try { C.queue.flush() } catch (_) {} }
+        upd({ busy: true })
+        return ccvUi2PostJson('/project/delete', { project: project }).then(function () {
+          if (C.dead) return null
+          delete C.lastPage[project]
+          C.project = ''
+          C.pages = []
+          C.page = null
+          C.pageFolded = null
+          C.pageId = ''
+          destroyView()
+          cancelProjectUI()
+          // 刷新列表：选中原位置的下一个项目；没有项目就进空态
+          return loadProjects({ selectIndex: at < 0 ? 0 : at })
+        }).then(function () {
+          if (C.dead) return
+          upd({ busy: false })
+        }, function (e) {
+          if (C.dead) return
+          upd({ busy: false })
+          patchProjUI({ err: ccvUi2ProjectError(e, 'delete') })
         })
       }
 
@@ -1203,6 +1361,7 @@
 
       function renderProjectRow() {
         var s = state
+        var ui = s.projUI || { menu: false, rename: false, del: false, name: '', err: '' }
         var options = []
         if (!s.projects.length) {
           options.push(h('option', { key: 'none', value: '' }, '（还没有项目）'))
@@ -1212,18 +1371,79 @@
           options.push(h('option', { key: p.name, value: p.name },
             p.name + '（' + (Number(p.pages) || 0) + ' 页）'))
         }
+        var errNode = ui.err
+          ? h('span', { key: 'err', 'data-ccv-v2-project-err': '', style: UI2_STYLE.inlineErr }, ui.err)
+          : null
+        // 项目「⋯」菜单：重命名 / 删除（页面复制在视图左栏的「⧉」里）
+        var menu = null
+        if (s.project) {
+          menu = h('div', { key: 'menu', style: UI2_STYLE.menuWrap },
+            h('button', {
+              key: 'dots', type: 'button', title: '项目操作（重命名 / 删除）',
+              'data-ccv-v2-project-menu': '', style: UI2_STYLE.btn, onClick: openProjectMenu,
+            }, '⋯'),
+            ui.menu
+              ? h('div', { key: 'panel', 'data-ccv-v2-project-menu-panel': '', style: UI2_STYLE.menu },
+                h('button', {
+                  key: 'rename', type: 'button', 'data-ccv-v2-project-rename': '',
+                  style: UI2_STYLE.menuItem, onClick: startProjectRename,
+                }, '重命名项目…'),
+                h('button', {
+                  key: 'delete', type: 'button', 'data-ccv-v2-project-delete': '',
+                  style: Object.assign({}, UI2_STYLE.menuItem, UI2_STYLE.menuItemDanger),
+                  onClick: startProjectDelete,
+                }, '删除项目…'))
+              : null
+          )
+        }
+        var editor = null
+        if (ui.rename) {
+          editor = h('div', { key: 'ren', 'data-ccv-v2-project-rename-box': '', style: UI2_STYLE.form },
+            h('span', { key: 'l' }, '项目新名'),
+            h('input', {
+              key: 'in', value: ui.name, 'data-ccv-v2-project-rename-input': '',
+              style: Object.assign({}, UI2_STYLE.field, { width: '160px' }),
+              onChange: function (e) { patchProjUI({ name: e.target.value, err: '' }) },
+              onKeyDown: function (e) {
+                if (e && e.key === 'Enter') {
+                  if (e.preventDefault) e.preventDefault()
+                  submitProjectRename(ui.name)
+                } else if (e && e.key === 'Escape') { cancelProjectUI() }
+              },
+            }),
+            h('button', {
+              key: 'ok', type: 'button', 'data-ccv-v2-project-rename-ok': '',
+              style: UI2_STYLE.btnPrim, onClick: function () { submitProjectRename(ui.name) },
+            }, '保存'),
+            h('button', { key: 'cancel', type: 'button', style: UI2_STYLE.btn, onClick: cancelProjectUI }, '取消'),
+            errNode)
+        } else if (ui.del) {
+          editor = h('div', { key: 'del', 'data-ccv-v2-project-delete-box': '', style: UI2_STYLE.confirmRow },
+            h('span', { key: 't', 'data-ccv-v2-project-delete-confirm': '' },
+              '删除项目「' + s.project + '」？会移到回收站 .trash，可人工恢复。'),
+            h('button', {
+              key: 'ok', type: 'button', 'data-ccv-v2-project-delete-ok': '',
+              style: UI2_STYLE.btnPrim, onClick: confirmProjectDelete,
+            }, '确认删除'),
+            h('button', { key: 'cancel', type: 'button', style: UI2_STYLE.btn, onClick: cancelProjectUI }, '取消'),
+            errNode)
+        } else if (errNode) {
+          editor = errNode
+        }
         return h('div', { 'data-ccv-v2-projectbar': '', style: UI2_STYLE.bar },
           h('span', { key: 'l' }, '项目'),
           h('select', {
             key: 'sel', value: s.project, 'data-ccv-v2-project': '', style: UI2_STYLE.field,
             onChange: onProjectChange,
           }, options),
+          menu,
           h('button', {
             key: 'new', type: 'button', 'data-ccv-v2-project-new': '', style: UI2_STYLE.btn,
             onClick: openForm,
           }, '＋ 新建项目…'),
           s.busy ? h('span', { key: 'busy', style: UI2_STYLE.small }, '处理中…') : null,
-          s.form.open ? renderForm() : null
+          s.form.open ? renderForm() : null,
+          editor
         )
       }
 
@@ -1353,47 +1573,24 @@
     }
 
     // ══════════════════════════════════════════════════════════════════
-    //  标签页注册：ping 成功用 v2，失败回落 v1
-    //    · v1 的注册（ui-canvas.js 末尾 ccvRegisterFeature）先执行 → 这里先把它抓下来
-    //    · 再用同一个 id 'ui' 覆盖注册（不带 card，所以首页卡片仍是 v1 登记的那一张）
-    //    · 降级构建（exclude ui-canvas.js）时本文件也不在 → 不会留下"没 v1 可回落"的壳
-    // ══════════════════════════════════════════════════════════════════
-    var CCV_UI_V1_VIEW = null
-    try {
-      if (window && window.__ccvFeatures && window.__ccvFeatures.views &&
-        typeof window.__ccvFeatures.views.ui === 'function') {
-        CCV_UI_V1_VIEW = window.__ccvFeatures.views.ui
+//  标签页注册（2026-11-26：v1 客户端已删除，直接注册 v2，不再探测/回落）
+//    · 首页卡片在这里一起登记（v1 那张卡随文件删掉了）
+// ══════════════════════════════════════════════════════════════════
+try {
+  if (typeof ccvRegisterFeature === 'function') {
+    ccvRegisterFeature({
+      id: 'ui',
+      view: CcvUiCanvasV2View,
+      card: {
+        order: 20,
+        view: 'ui',
+        icon: '🎨',
+        title: 'UI 话布',
+        desc: '项目 → 页面：点选/拖动/吸附/属性；数据存 JSON，可导出'
       }
-    } catch (_) { CCV_UI_V1_VIEW = null }
-
-    function CcvUiCanvasTabV2(props) {
-      var st = React.useState({ mode: CCV_UI_V1_VIEW ? 'probe' : 'v2' })
-      var mode = (st[0] && st[0].mode) || 'v2'
-      var setS = st[1]
-      React.useEffect(function () {
-        if (!CCV_UI_V1_VIEW) return undefined
-        var alive = true
-        ccvUi2Ping().then(function (ok) {
-          if (!alive) return
-          setS({ mode: ok ? 'v2' : 'v1' })
-        })
-        return function () { alive = false }
-      }, [])
-      if (mode === 'probe') {
-        return h('div', {
-          'data-ccv-v2-probing': '',
-          style: { padding: '14px', font: '12px/1.6 system-ui,sans-serif', opacity: '.7' },
-        }, 'UI 话布正在探测新版数据层…')
-      }
-      if (mode === 'v1' && CCV_UI_V1_VIEW) return h(CCV_UI_V1_VIEW, props)
-      return h(CcvUiCanvasV2View, props)
-    }
-
-    try {
-      if (typeof ccvRegisterFeature === 'function') {
-        ccvRegisterFeature({ id: 'ui', view: CcvUiCanvasTabV2 })
-        ccvUi2Log('v2 客户端已注册：/v2/ping 成功用新组件，失败回落 v1')
-      }
-    } catch (e) {
-      ccvUi2Log('v2 客户端注册失败：' + (e && e.message))
-    }
+    })
+    ccvUi2Log('UI 话布 v2 已注册（含首页卡片）')
+  }
+} catch (e) {
+  ccvUi2Log('UI 话布 v2 注册失败：' + (e && e.message))
+}

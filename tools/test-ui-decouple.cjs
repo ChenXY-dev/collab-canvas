@@ -20,8 +20,8 @@ const strip = function (s) {
 }
 
 const uiCanvas = strip(read('lib/ui/ui-canvas.js'))
-const uiView = strip(read('lib/ui/ui-view.js'))
-const uiPage = strip(read('lib/ui/ui-page.html'))
+const uiView = strip(read('lib/ui/ui-view2.js'))
+// v1 的独立入口页 ui-page.html 已删除（2026-11-26），不再有 uiPage
 // 2026-11-21 客户端三分后，面板入口在拼装产物里（壳 + features/ui-canvas.js）
 const client = strip(require('./lib/client-assemble.cjs').assemble().source)
 
@@ -29,12 +29,12 @@ const client = strip(require('./lib/client-assemble.cjs').assemble().source)
 const docSymbols = ['__ccvDoc', 'docModel', 'viewer-md', 'viewerMd', 'ccv-logic', 'ccvLogic', 'selref', 'window.__ccvDoc']
 docSymbols.forEach(function (sym) {
   ok(uiCanvas.indexOf(sym) < 0, 'ui-canvas.js 不得引用文档侧符号：' + sym)
-  ok(uiView.indexOf(sym) < 0, 'ui-view.js 不得引用文档侧符号：' + sym)
+  ok(uiView.indexOf(sym) < 0, 'ui-view2.js 不得引用文档侧符号：' + sym)
 })
 
 // 2) UI 话布只允许打自己的端点
-const allowed = ['/api/canvas/ui', '/api/canvas/ui/docs', '/api/canvas/ui/save', '/api/canvas/ui/ui-canvas.js', '/api/canvas/ui/ui-view.js', '/api/canvas/log']
-const urls = (uiView.match(/\/api\/canvas\/[A-Za-z0-9_.\/\-?=&]*/g) || []).concat(uiPage.match(/\/api\/canvas\/[A-Za-z0-9_.\/\-?=&]*/g) || [])
+const allowed = ['/api/canvas/ui', '/api/canvas/ui/v2', '/api/canvas/ui/ui-canvas.js', '/api/canvas/ui/ui-view2.js', '/api/canvas/log']
+const urls = (uiView.match(/\/api\/canvas\/[A-Za-z0-9_.\/\-?=&]*/g) || [])
 const bad = urls.filter(function (u) {
   return allowed.some(function (a) { return u.indexOf(a) === 0 })
     ? false
@@ -48,11 +48,11 @@ ok(client.indexOf("fetch('/api/canvas/write'") < 0, '客户端不得再用 /api/
 // 4) 两侧的渲染/存盘函数不得互相复用
 ok(uiCanvas.indexOf('renderMarkdown') < 0, 'ui-canvas.js 不得复用文档渲染器')
 ok(uiCanvas.indexOf('applyWrite') < 0, 'ui-canvas.js 不得调用文档写入器')
-ok(uiView.indexOf('docPatch') < 0, 'ui-view.js 不得调用文档补丁')
+ok(uiView.indexOf('docPatch') < 0, 'ui-view2.js 不得调用文档补丁')
 
 // 5) UI 话布的数据目录/命名空间独立
-ok(uiCanvas.indexOf('__ccvUi') >= 0 || uiCanvas.indexOf('__ccvUiView') >= 0 || uiView.indexOf('__ccvUiView') >= 0,
-  'UI 侧有自己的命名空间（__ccvUi / __ccvUiView）')
+ok(uiCanvas.indexOf('__ccvUi') >= 0 || uiView.indexOf('__ccvUi2') >= 0,
+  'UI 侧有自己的命名空间（__ccvUi / __ccvUi2）')
 
 console.log('\n  ────────────────────────')
 console.log('    解耦守卫：' + pass + ' 通过 / ' + fail + ' 失败')
