@@ -60,16 +60,21 @@ const FILES = [
   'lib/viewer-md.js',
   // UI 话布（2026-11-06）：与话布文档模块分开 ✓ 部署时自动建 lib/ui 目录 ✓
   'lib/ui/ui-canvas.js',
-  'lib/ui/ui-view.js',
   // v2 视图（2026-11-25）：漏了它 → /api/canvas/ui/ui-view2.js 会 500，面板直接报"载入失败" ✗
   'lib/ui/ui-view2.js',
-  'lib/ui/ui-page.html',
   'lib/doc-model.js',
   // 纯逻辑共享层（2026-10-26 重构 P1）：可被 Node 直接测试 ✓ 浏览器由侧模块引导加载 ✓
   'lib/ccv-logic.js',
   // doclink.js / docdrop.js 于 2026-10-11 随画布面板删除（面板专属）
   'package.json',
   'cordis.patch.yml',
+]
+
+// 2026-11-26：v1（md 那套）已从仓库删除 —— 部署时把这几个废弃文件从 profile 里清掉
+//   （只 copy 不 prune 的话，profile 里会留一份没人用的旧文件，排查时容易看错）
+const PRUNE = [
+  'lib/ui/ui-view.js',
+  'lib/ui/ui-page.html',
 ]
 
 const problems = []
@@ -88,6 +93,20 @@ function same(pa, pb) {
 function copy(rel) {
   fs.mkdirSync(path.dirname(path.join(DP, rel)), { recursive: true })   // 子目录（lib/ui 等）先建好 ✓
   fs.copyFileSync(path.join(ROOT, rel), path.join(DP, rel))
+}
+
+// 2026-11-26：把仓库里已删除的 v1 文件从部署副本里清掉（只 copy 不 prune 会留垃圾）
+function pruneStale() {
+  let removed = 0
+  if (CHECK_ONLY) return removed
+  PRUNE.forEach(function (rel) {
+    const target = path.join(DP, rel)
+    try {
+      if (fs.existsSync(target)) { fs.rmSync(target, { force: true }); removed++ }
+    } catch (_) {}
+  })
+  if (removed) console.log('  清理废弃文件 ' + removed + ' 个（v1 已下线）')
+  return removed
 }
 
 console.log('══ 一键搬运：本仓库 → 部署副本 ══')
