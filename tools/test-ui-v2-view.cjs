@@ -491,20 +491,30 @@ function mkPage() {
   }
 }
 
-function mountView() {
+function mountView(withBar) {
   var host = new El('div')
   host.clientWidth = 1200
   host.clientHeight = 900
   docEl.body.appendChild(host)
   var calls = {
     patch: [], replace: [], nav: [], create: [], rename: [], del: [],
-    reorder: [], export: [], dirty: [], dup: []
+    reorder: [], export: [], dirty: [], dup: [], menu: [], projSlot: []
   }
   var view = V2.mount(host, {
     project: { name: '远程插件', size: [400, 900], platform: 'web' },
     pages: mkPageList(),
     page: mkPage(),
+    // 关键接缝（2026-11-28）：视图在表头最左侧留 .ccv2-projslot，建好后调它，
+    //   客户端把自己的项目选择器 DOM 塞进去（这里用假节点证明调用与位置）
+    renderProjectBar: withBar === false ? null : function (slotEl) {
+      calls.projSlot.push(slotEl)
+      var fake = new El('span')
+      fake.setAttribute('data-fake-proj', '1')
+      fake.textContent = '远程插件'
+      slotEl.appendChild(fake)
+    },
     callbacks: {
+      onMenuOpen: function (kind) { calls.menu.push(kind) },
       onPatch: function (ops) { calls.patch.push(ops) },
       onReplace: function (spec) { calls.replace.push(spec) },
       onNavigate: function (id) { calls.nav.push(id) },
@@ -521,6 +531,7 @@ function mountView() {
     host: host,
     view: view,
     calls: calls,
+    slot: calls.projSlot.length ? calls.projSlot[0] : null,
     root: host.querySelector('.ccv2'),
     frame: host.querySelector('.ccv2-frame')
   }
@@ -566,14 +577,18 @@ function txt(el) { return el && el.textContent ? el.textContent : '' }
 // ══════════════════════════════════════════════════════════════════════
 var ctx = mountView()
 
-// ── ① mount 之后：表头 / 三栏 / 页面列表 / 图层树 / 画布 ─────────────
-G('① 挂载契约与三栏骨架')
+// ── ① mount 之后：一排表头 / 三栏 / 页面列表 / 图层树 / 画布 ─────────
+G('① 挂载契约与三栏骨架（顶栏只有一排）')
 ok(!!V2 && typeof V2.mount === 'function' && typeof V2.destroy === 'function' &&
   typeof V2.refresh === 'function', 'window.__ccvUi2 暴露 mount / destroy / refresh')
 ok(/^v2-\d{4}-\d{2}-\d{2}$/.test(String(V2.VIEW2_VERSION || '')), 'VIEW2_VERSION 形如 v2-YYYY-MM-DD（' + V2.VIEW2_VERSION + '）')
 ok(!!ctx.root, 'mount 在容器里建出 .ccv2 根节点')
-eq(txt(q('.ccv2-proj')), '远程插件', '表头显示项目名')
-eq(txt(q('.ccv2-count')), '2 个页面', '表头显示页面数量')
+eq(qa('.ccv2-head').length, 1, '表头只有一排（DOM 里只有一个 .ccv2-head）')
+ok(!q('.ccv2-zoombar'), '原来那一整排缩放条已删除（DOM 里没有 .ccv2-zoombar）')
+ok(!!q('.ccv2-projslot'), '表头最左侧留出客户端项目栏空槽 .ccv2-projslot')
+ok(ctx.calls.projSlot.length === 1, 'renderProjectBar(slotEl) 被调用一次（实际 ' + ctx.calls.projSlot.length + ' 次）')
+ok(!!q('.ccv2-projslot [data-fake-proj]'), '槽里装着客户端塞进来的项目选择器节点')
+ok(!q('.ccv2-title'), '客户端接管左侧后，视图不再画第二份项目名/页数')
 ok(!!q('.ccv2-left') && !!q('.ccv2-center') && !!q('.ccv2-right'), '三栏都在（左 / 中 / 右）')
 eq(qa('.ccv2-pages [data-ccv2-page]').length, 2, '左栏页面列表项数 = pages.length')
 ok(hasClass(pageRow('p-a'), 'is-active'), '当前页在列表里高亮')
@@ -581,13 +596,54 @@ ok(qa('.ccv2-lrow').length >= 6, '图层树列出根 + 全部节点（' + qa('.c
 ok(!!elOf('root.c1', ctx.frame) && !!elOf('root.title', ctx.frame), '画布用 ui-canvas 渲染出了节点（data-ui-path 就位）')
 ok(!!q('.ccv2-fld[data-ccv2-fld="page.name"]'), '未选中时右栏显示「页面」属性面板（不是空白态）')
 eq(txt(q('.ccv2-save')), '已保存', '保存状态初始为「已保存」')
-ok(qa('.ccv2-zoom').length === 1, '缩放条只剩一个下拉触发按钮（不再铺开 5 个）')
+eq(q('.ccv2-save') && q('.ccv2-save').getAttribute('data-state'), 'saved', '保存圆点初始 data-state=saved')
+ok(!!q('.ccv2-save') && !!q('.ccv2-save').querySelector('.ccv2-dot'), '保存状态画成一个小圆点（.ccv2-dot）')
+ok(qa('.ccv2-zoom').length === 1, '缩放只剩一个下拉触发按钮（不再铺开 5 个）')
 ok(qa('.ccv2-zoommenu .ccv2-zoomit').length === 5, '下拉菜单里有 25/50/100/200/适应宽度 五个选项')
 ok(!!q('.ccv2-zoommenu[hidden]') || q('.ccv2-zoommenu').hasAttribute('hidden'), '下拉默认收起（不占位置）')
 fireOn(q('[data-zoom-trigger]'), 'click')
 ok(!q('.ccv2-zoommenu').hasAttribute('hidden'), '点一下才展开比例清单')
 fireOn(q('[data-zoom-trigger]'), 'click')
 ok(q('.ccv2-zoommenu').hasAttribute('hidden'), '再点一下收起（Esc/点别处也会收）')
+
+// ── ①·补 图标化按钮：导出 / 撤销 / 重做 + 导出菜单 ────────────────────
+G('①·补 图标按钮（导出/撤销/重做）+ 导出菜单（点别处/Esc 收起）')
+ctx.calls.menu.length = 0
+var expBtn = q('[data-ccv2-act="export"]')
+ok(!!expBtn, '导出是图标按钮（data-ccv2-act=export）')
+eq(expBtn && expBtn.getAttribute('aria-label'), '导出', '导出按钮有 aria-label=导出')
+ok(/导出/.test(String(expBtn && expBtn.getAttribute('title'))), '导出按钮 title 说明用途')
+var expMenu = q('[data-ccv2-menu="export"]')
+ok(!!expMenu, '导出菜单挂在表头里（不会撑出第二排）')
+ok(expMenu && expMenu.hasAttribute('hidden'), '导出菜单默认收起')
+fireOn(expBtn, 'click')
+ok(expMenu && !expMenu.hasAttribute('hidden'), '点 ⇩ 展开导出菜单')
+eq(qa('[data-ccv2-menu="export"] .ccv2-menuit').length, 2, '导出菜单两项（导出 JSON / 导出 HTML）')
+eq(JSON.stringify(ctx.calls.menu), JSON.stringify(['export']), '开导出菜单会通知客户端（菜单互斥用）')
+fireOn(q('[data-ccv2-act="export-json"]'), 'click')
+eq(JSON.stringify(ctx.calls.export), JSON.stringify(['json']), '点「导出 JSON」→ onExport(json)')
+ok(expMenu && expMenu.hasAttribute('hidden'), '选完自动收起')
+ctx.calls.export.length = 0
+fireOn(expBtn, 'click'); fireDoc('click')
+ok(expMenu && expMenu.hasAttribute('hidden'), '点别处收起导出菜单')
+fireOn(expBtn, 'click'); fireDoc('keydown', { key: 'Escape' })
+ok(expMenu && expMenu.hasAttribute('hidden'), 'Esc 收起导出菜单')
+fireOn(q('[data-zoom-trigger]'), 'click')
+ok(!q('.ccv2-zoommenu').hasAttribute('hidden'), '缩放下拉展开')
+fireOn(expBtn, 'click')
+ok(q('.ccv2-zoommenu').hasAttribute('hidden'), '开导出菜单时缩放下拉自动收起（两个菜单互斥）')
+fireOn(q('[data-zoom-trigger]'), 'click')
+ok(expMenu && expMenu.hasAttribute('hidden'), '开缩放下拉时导出菜单自动收起')
+fireDoc('click')
+var undoBtn = q('[data-ccv2-act="undo"]')
+var redoBtn = q('[data-ccv2-act="redo"]')
+ok(!!undoBtn && !!redoBtn, '撤销/重做是图标按钮（data-ccv2-act=undo/redo）')
+eq(undoBtn && undoBtn.getAttribute('aria-label'), '撤销', '撤销按钮有 aria-label=撤销')
+eq(undoBtn && undoBtn.getAttribute('title'), '撤销（Ctrl+Z）', '撤销按钮 title 带快捷键')
+eq(redoBtn && redoBtn.getAttribute('aria-label'), '重做', '重做按钮有 aria-label=重做')
+eq(undoBtn && undoBtn.disabled, true, '撤销初始 disabled')
+eq(redoBtn && redoBtn.disabled, true, '重做初始 disabled')
+ok(hasClass(undoBtn, 'ccv2-iconbtn'), '图标按钮用 .ccv2-iconbtn')
 
 // ── ② 页面列表点一下 → onNavigate（再 refresh 换内容）────────────────
 G('② 切页：点页面项 → onNavigate；refresh 换页内容')
@@ -644,12 +700,30 @@ eq(txt(elOf('root.title', ctx.frame)), '设置页标题', '画布真的重绘成
 eq(txt(q('.ccv2-page-name')), '设置页', '页面名没被误改')
 ok(ctx.calls.dirty.indexOf(true) >= 0, '第一次改动后 onDirtyChange(true) 被调用')
 eq(txt(q('.ccv2-save')), '未保存', '表头切到「未保存」')
+eq(q('.ccv2-save').getAttribute('data-state'), 'dirty', '有未保存改动时保存圆点 data-state=dirty（变色）')
+ok(/未保存/.test(String(q('.ccv2-save').getAttribute('title'))), '圆点悬停 title 说「未保存」')
 var inpW = q('.ccv2-fld[data-ccv2-fld="pin.w"] input') || new El('input')
 ok(!!q('.ccv2-fld[data-ccv2-fld="pin.w"] input'), '位置与尺寸里有「宽」字段')
 inpW.value = '200'
 inpW.fire('keydown', mkEv({ key: 'Enter' }))
 var opW = lastOp(ctx, '.pin')
 ok(!!opW && opW.value && opW.value.w === 200, '改宽 → onPatch 写整份 pin（w=200）')
+
+// ── ④·补 保存圆点：dirty / saving / error / saved 四种状态 ───────────
+G('④·补 保存状态圆点：dirty / saving / error / saved')
+var saveDot = q('.ccv2-save')
+ok(hasClass(saveDot, 'ccv2-save') && !!saveDot.querySelector('.ccv2-dot'), '保存状态是一个圆点（内含 .ccv2-dot）')
+ctx.view.setSaveState('saving')
+eq(saveDot.getAttribute('data-state'), 'saving', 'setSaveState(saving) → data-state=saving（保存中）')
+ok(/保存中/.test(String(saveDot.getAttribute('title'))), 'title 说「保存中…」')
+ctx.view.setSaveState('error')
+eq(saveDot.getAttribute('data-state'), 'error', 'setSaveState(error) → data-state=error（失败）')
+ok(/失败/.test(String(saveDot.getAttribute('title'))), 'title 说「保存失败」')
+ctx.view.setSaveState('saved')
+eq(saveDot.getAttribute('data-state'), 'saved', 'setSaveState(saved) → data-state=saved')
+eq(txt(saveDot), '已保存', '圆点的可读文字跟着回到「已保存」')
+ctx.view.setSaveState('')
+eq(saveDot.getAttribute('data-state'), 'dirty', '清掉外部状态后回到视图自己的 dirty')
 
 // ── ④·补 双击改字：Enter 换行 / Esc 结束 / 失焦提交 ──────────────────
 G('④·补 双击改字（就地编辑）')
@@ -752,9 +826,11 @@ fireOn(q('.ccv2-confirm-del'), 'click')
 eq(JSON.stringify(ctx.calls.del), JSON.stringify(['p-b']), '确认后 → onDeletePage(p-b)')
 eq(qa('.ccv2-pages [data-ccv2-page]').length, 1, '列表少一页')
 ok(!!pageRow('p-a'), '保留下来的页面仍可点（' + qa('.ccv2-pages [data-ccv2-page]').length + ' 项）')
+fireOn(q('[data-ccv2-act="export"]'), 'click')
 fireOn(q('[data-ccv2-act="export-json"]'), 'click')
+fireOn(q('[data-ccv2-act="export"]'), 'click')
 fireOn(q('[data-ccv2-act="export-html"]'), 'click')
-eq(JSON.stringify(ctx.calls.export), JSON.stringify(['json', 'html']), '导出 JSON / HTML → onExport(format)')
+eq(JSON.stringify(ctx.calls.export), JSON.stringify(['json', 'html']), '导出菜单两项 → onExport(json) / onExport(html)')
 
 // ── ⑧ 撤销 / 重做（Ctrl+Z / Ctrl+Y）────────────────────────────────
 G('⑧ 撤销 / 重做：本地操作栈 + Ctrl+Z / Ctrl+Y')
@@ -879,6 +955,25 @@ fireOn(xq('[data-ccv2-sec="pages"]'), 'click')
 ok(!!xq('.ccv2-fld[data-ccv2-fld="page.name"]'), '点左栏「页面」标题 → 右栏回到页面属性')
 eq(xls('.ccv2-sel').length, 0, '点「页面」标题时顺便取消元素选中')
 extra.view.destroy()
+
+// ── ⑫ 没有 renderProjectBar 时回落；响应式断点写在样式里 ─────────────
+G('⑫ 无客户端回调时回落项目名 / 900·700 两条响应式断点')
+var plain = mountView(false)
+ok(plain.calls.projSlot.length === 0, '没给 renderProjectBar 就不调用（不会凭空塞东西）')
+eq(txt(plain.host.querySelector('.ccv2-proj')), '远程插件', '没给回调时视图自己显示项目名（回落可用）')
+eq(txt(plain.host.querySelector('.ccv2-count')), '2 个页面', '没给回调时视图自己显示页数')
+var cssAll = ''
+var sheets2 = docEl.head.querySelectorAll('style')
+for (var s2 = 0; s2 < sheets2.length; s2++) cssAll += sheets2[s2].textContent
+ok(/\.ccv2-head\s*\{[^}]*height\s*:\s*42px/.test(cssAll), '表头高度锁成 42px（比原来三排省高度）')
+ok(/@media\s*\(max-width:\s*900px\)/.test(cssAll), '样式里有 900px 断点（页面小字隐藏）')
+ok(/\.ccv2-cap\s*\{[^}]*display\s*:\s*none/.test(cssAll), '900px 以下 .ccv2-cap（页面小字）隐藏')
+ok(/@media\s*\(max-width:\s*699px\)/.test(cssAll), '样式里有 700px 断点（缩放收成图标）')
+ok(/\.ccv2-zoom-label\s*\{[^}]*display\s*:\s*none/.test(cssAll), '<700px 隐藏缩放百分比文字')
+ok(/\.ccv2-zoom-ico\s*\{[^}]*display\s*:\s*inline/.test(cssAll), '<700px 显示缩放图标')
+ok(!!plain.host.querySelector('.ccv2-zoom-ico') && !!plain.host.querySelector('.ccv2-zoom-label'),
+  '缩放按钮里同时有「百分比文字」和「图标」两份（CSS 按宽度切换）')
+plain.view.destroy()
 
 // ══════════════════════════════════════════════════════════════════════
 // 五、小工具：CSS 规则取背景色 / 亮度 / 对比度

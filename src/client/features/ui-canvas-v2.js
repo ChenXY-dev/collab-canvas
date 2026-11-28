@@ -8,14 +8,21 @@
     //    · 界面只有两层：项目 → 页面（没有「文档」这一层）
     //
     //  v2 视图契约见 lib/ui/ui-view2.js 顶部注释（必须照它调用，别自己发明）：
-    //    window.__ccvUi2.mount(el, { project, pages, page, callbacks })
-    //      → { refresh(page), destroy(), getPage(), setZoom(v) }
+    //    window.__ccvUi2.mount(el, { project, pages, page, renderProjectBar, callbacks })
+    //      → { refresh(page), destroy(), getPage(), setZoom(v), setSaveState(state,title), closeMenus() }
     //    视图只交回调、不发请求、不落盘；写盘与冲突处理全在这里。
     //    回调：onPatch / onReplace / onNavigate / onCreatePage / onRenamePage /
     //          onDeletePage / onReorderPages / onExport / onDirtyChange /
-    //          onDuplicatePage（左栏页面行「⧉」→ POST /v2/page/duplicate）
+    //          onDuplicatePage（左栏页面行「⧉」→ POST /v2/page/duplicate）/
+    //          onMenuOpen（视图开了导出/缩放下拉 → 这里收起项目 ⋯ 菜单）
     //
-    //  项目级操作（项目行「⋯」菜单，2026-11-26 补）：
+    //  顶栏一排（2026-11-28 主人选 C「一排 + 图标化」）：
+    //    · 视图(ui-view2) 在表头最左留 .ccv2-projslot，建好后调 opts.renderProjectBar(slot)
+    //    · 这里把「项目选择器 + ＋ + ⋯」用纯 DOM 画进那个槽（renderProjectBar），
+    //      不再自己渲染一整行项目条；没有视图（空项目/无项目）时才退回 React 兜底项目行
+    //    · 保存状态由写队列 → handle.setSaveState() 同步到表头那颗小圆点
+    //
+    //  项目级操作（项目「⋯」菜单，2026-11-26 补；2026-11-28 起菜单挂在表头槽里）：
     //    rename → POST /v2/project/rename {project,name}（成功后刷新列表并保持选中）
     //    delete → POST /v2/project/delete {project}（二次确认；宿主移到 .trash，可人工恢复）
     //
@@ -35,7 +42,7 @@
     //    · 任何错误都要在界面上看得见（红条 + 重试），绝不只在 console 里咽掉
     // ══════════════════════════════════════════════════════════════════
 
-    var EXPECT_VIEW2_VERSION = 'v2-2026-11-26'
+    var EXPECT_VIEW2_VERSION = 'v2-2026-11-28'
     var UI2_API_BASE = '/api/canvas/ui/v2'
     var UI2_RENDERER_URL = '/api/canvas/ui/ui-canvas.js'
     var UI2_VIEW_URL = '/api/canvas/ui/ui-view2.js'
@@ -582,6 +589,28 @@
         flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: '8px',
         padding: '6px 10px', flexWrap: 'wrap', borderBottom: '1px solid rgba(127,127,127,.12)',
       },
+      // 2026-11-28（计划 C）：项目条画进视图表头的槽里，只占表头里的一段，不再自己一排
+      pbar: { display: 'flex', alignItems: 'center', gap: '6px', position: 'relative', minWidth: '0' },
+      pbfield: {
+        height: '26px', borderRadius: '6px', border: '1px solid rgba(127,127,127,.4)',
+        background: 'transparent', color: 'inherit', font: '12px/1.4 system-ui,sans-serif',
+        padding: '0 6px', minWidth: '0',
+      },
+      pbicon: {
+        width: '26px', height: '26px', padding: '0', borderRadius: '6px', cursor: 'pointer',
+        border: '1px solid rgba(127,127,127,.4)', background: 'transparent', color: 'inherit',
+        font: '13px/1 system-ui,sans-serif', display: 'inline-flex',
+        alignItems: 'center', justifyContent: 'center', flex: '0 0 auto',
+      },
+      pbsmall: { fontSize: '11px', opacity: '.7', whiteSpace: 'nowrap' },
+      pop: {
+        position: 'absolute', top: '32px', left: '0', zIndex: '60', minWidth: '236px',
+        display: 'flex', flexDirection: 'column', gap: '6px', padding: '8px',
+        borderRadius: '8px', border: '1px solid rgba(127,127,127,.35)',
+        background: 'var(--dsw-alias-bg-layer-0, #ffffff)', color: 'inherit',
+        boxShadow: '0 10px 28px rgba(16,24,40,.18)',
+      },
+      popRow: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
       field: {
         height: '26px', borderRadius: '6px', border: '1px solid rgba(127,127,127,.4)',
         background: 'transparent', color: 'inherit', font: '12px/1.4 system-ui,sans-serif',
@@ -645,6 +674,246 @@
       return { open: false, name: '', preset: 'phone', w: '400', h: '900', platform: 'web', err: '' }
     }
 
+    // ── 项目条：纯 DOM（画进视图表头左侧的 .ccv2-projslot）──────────────
+    //   为什么不用 React：槽是 lib/ui/ui-view2.js 建的普通节点，塞不进 React 渲染树；
+    //   把 React 渲染出来的节点搬进槽，卸载时 React 会去原父节点 removeChild 而崩。
+    //   所以项目条自己 createElement、自己重画；重画时机由外层的 useEffect 依赖控制
+    //   （只在「浮层开合 / 项目或页数变了 / 保存态变了」时重画，纯输入不重画 → 不丢焦点）。
+    function ccvUi2CssOf(obj) {
+      var out = []
+      for (var k in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, k)) continue
+        var v = obj[k]
+        if (v == null || v === '') continue
+        out.push(String(k).replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase() }) + ':' + v)
+      }
+      return out.join(';')
+    }
+
+    function ccvUi2PbEl(doc, tag, attrs, text) {
+      var el = doc.createElement(tag)
+      if (attrs) {
+        for (var k in attrs) {
+          if (!Object.prototype.hasOwnProperty.call(attrs, k)) continue
+          var v = attrs[k]
+          if (v == null || v === false) continue
+          if (k === 'style') el.setAttribute('style', ccvUi2CssOf(v))
+          else if (k === 'text') el.textContent = String(v)
+          else el.setAttribute(k, String(v))
+        }
+      }
+      if (text != null) el.textContent = String(text)
+      return el
+    }
+
+    // 保存状态 → 视图表头那颗圆点的 data-state
+    function ccvUi2DotState(s, viewDirty) {
+      var q = (s && s.save) || {}
+      if (q.status === 'saving') return 'saving'
+      if (q.status === 'conflict') return 'conflict'
+      if (q.status === 'error') return 'error'
+      if (Number(q.unsaved) > 0 || viewDirty) return 'dirty'
+      return 'saved'
+    }
+
+    // s = 整份客户端 state；act = 行为回调（组件里注入，测试/预览可传空的）
+    function ccvUi2BuildProjBar(doc, s, act) {
+      act = act || {}
+      s = s || {}
+      var ui = s.projUI || { menu: false, rename: false, del: false, name: '', err: '' }
+      var form = s.form || ccvUi2InitialForm()
+      var projects = Array.isArray(s.projects) ? s.projects : []
+      var wrap = ccvUi2PbEl(doc, 'div', { 'data-ccv-v2-projectbar': '', style: UI2_STYLE.pbar })
+
+      function stop(ev) {
+        try { if (ev && ev.stopPropagation) ev.stopPropagation() } catch (_) {}
+      }
+      function panel(attrs) {
+        var p = ccvUi2PbEl(doc, 'div', Object.assign({ style: UI2_STYLE.pop }, attrs || {}))
+        p.addEventListener('click', stop)
+        return p
+      }
+      function btn(attrs, label, fn, baseStyle) {
+        var b = ccvUi2PbEl(doc, 'button',
+          Object.assign({ type: 'button', style: baseStyle || UI2_STYLE.btn }, attrs || {}), label)
+        b.addEventListener('click', function (ev) {
+          stop(ev)
+          if (ev && ev.preventDefault) ev.preventDefault()
+          if (fn) fn()
+        })
+        return b
+      }
+      function errLine(attr) {
+        var attrs = { style: UI2_STYLE.formErr }
+        if (attr) attrs[attr] = ''
+        return ccvUi2PbEl(doc, 'span', attrs, String(ui.err || form.err || ''))
+      }
+
+      // ① 项目选择器（名字 + 页数都在 option 里，主界面不再重复显示）
+      var sel = ccvUi2PbEl(doc, 'select', {
+        'data-ccv-v2-project': '', title: '切换项目', 'aria-label': '项目', style: UI2_STYLE.pbfield,
+      })
+      if (!projects.length) sel.appendChild(ccvUi2PbEl(doc, 'option', { value: '' }, '（还没有项目）'))
+      for (var i = 0; i < projects.length; i++) {
+        var p = projects[i] || {}
+        sel.appendChild(ccvUi2PbEl(doc, 'option', { value: String(p.name || '') },
+          String(p.name || '') + '（' + (Number(p.pages) || 0) + ' 页）'))
+      }
+      sel.value = String(s.project || '')
+      sel.addEventListener('change', function (ev) {
+        if (act.select) act.select(ev && ev.target ? ev.target.value : sel.value)
+      })
+      wrap.appendChild(sel)
+
+      // ② ＋ 新建项目（图标；表单是浮层，不占第二排）
+      var newBtn = ccvUi2PbEl(doc, 'button', {
+        type: 'button', 'data-ccv-v2-project-new': '', title: '新建项目', 'aria-label': '新建项目',
+        'aria-expanded': form.open ? 'true' : 'false', style: UI2_STYLE.pbicon,
+      }, '＋')
+      newBtn.addEventListener('click', function (ev) { stop(ev); if (act.newProject) act.newProject() })
+      wrap.appendChild(newBtn)
+
+      // ③ ⋯ 项目操作（重命名 / 删除）
+      var menuBtn = ccvUi2PbEl(doc, 'button', {
+        type: 'button', 'data-ccv-v2-project-menu': '', title: '项目操作（重命名 / 删除）',
+        'aria-label': '项目操作', 'aria-expanded': ui.menu ? 'true' : 'false', style: UI2_STYLE.pbicon,
+      }, '⋯')
+      menuBtn.addEventListener('click', function (ev) { stop(ev); if (act.menu) act.menu() })
+      wrap.appendChild(menuBtn)
+
+      if (s.busy) wrap.appendChild(ccvUi2PbEl(doc, 'span', { style: UI2_STYLE.pbsmall, title: '处理中…' }, '处理中…'))
+
+      // ④ 浮层：同一时刻只开一个
+      if (form.open) {
+        var fp = panel({ 'data-ccv-v2-project-form': '' })
+        var row1 = ccvUi2PbEl(doc, 'div', { style: UI2_STYLE.popRow })
+        var nameIn = ccvUi2PbEl(doc, 'input', {
+          'data-ccv-v2-project-name': '', placeholder: '项目名',
+          style: Object.assign({}, UI2_STYLE.pbfield, { width: '150px' }),
+        })
+        nameIn.value = String(form.name || '')
+        nameIn.addEventListener('input', function (ev) {
+          if (act.newName) act.newName(ev && ev.target ? ev.target.value : nameIn.value)
+        })
+        nameIn.addEventListener('keydown', function (ev) {
+          if (ev && ev.key === 'Enter' && act.create) {
+            if (ev.preventDefault) ev.preventDefault()
+            stop(ev)
+            act.create()
+          }
+        })
+        row1.appendChild(nameIn)
+        fp.appendChild(row1)
+
+        var row2 = ccvUi2PbEl(doc, 'div', { style: UI2_STYLE.popRow })
+        var sizeSel = ccvUi2PbEl(doc, 'select', { 'data-ccv-v2-project-size': '', style: UI2_STYLE.pbfield })
+        for (var pi = 0; pi < UI2_SIZE_PRESETS.length; pi++) {
+          sizeSel.appendChild(ccvUi2PbEl(doc, 'option', { value: UI2_SIZE_PRESETS[pi].key }, UI2_SIZE_PRESETS[pi].label))
+        }
+        sizeSel.value = String(form.preset || 'phone')
+        sizeSel.addEventListener('change', function (ev) {
+          if (act.newPreset) act.newPreset(ev && ev.target ? ev.target.value : sizeSel.value)
+        })
+        row2.appendChild(sizeSel)
+        if (form.preset === 'custom') {
+          var wIn = ccvUi2PbEl(doc, 'input', {
+            type: 'number', min: '8', max: '4000', 'data-ccv-v2-project-w': '',
+            style: Object.assign({}, UI2_STYLE.pbfield, { width: '72px' }),
+          })
+          wIn.value = String(form.w == null ? '' : form.w)
+          wIn.addEventListener('input', function (ev) {
+            if (act.newW) act.newW(ev && ev.target ? ev.target.value : wIn.value)
+          })
+          var hIn = ccvUi2PbEl(doc, 'input', {
+            type: 'number', min: '8', max: '4000', 'data-ccv-v2-project-h': '',
+            style: Object.assign({}, UI2_STYLE.pbfield, { width: '72px' }),
+          })
+          hIn.value = String(form.h == null ? '' : form.h)
+          hIn.addEventListener('input', function (ev) {
+            if (act.newH) act.newH(ev && ev.target ? ev.target.value : hIn.value)
+          })
+          row2.appendChild(wIn)
+          row2.appendChild(ccvUi2PbEl(doc, 'span', {}, '×'))
+          row2.appendChild(hIn)
+        }
+        fp.appendChild(row2)
+
+        var row3 = ccvUi2PbEl(doc, 'div', { style: UI2_STYLE.popRow })
+        var platSel = ccvUi2PbEl(doc, 'select', { 'data-ccv-v2-project-platform': '', style: UI2_STYLE.pbfield })
+        for (var pl = 0; pl < UI2_PLATFORMS.length; pl++) {
+          platSel.appendChild(ccvUi2PbEl(doc, 'option', { value: UI2_PLATFORMS[pl] },
+            UI2_PLATFORM_LABEL[UI2_PLATFORMS[pl]] || UI2_PLATFORMS[pl]))
+        }
+        platSel.value = String(form.platform || 'web')
+        platSel.addEventListener('change', function (ev) {
+          if (act.newPlatform) act.newPlatform(ev && ev.target ? ev.target.value : platSel.value)
+        })
+        row3.appendChild(platSel)
+        fp.appendChild(row3)
+
+        var row4 = ccvUi2PbEl(doc, 'div', { style: UI2_STYLE.popRow })
+        row4.appendChild(btn({ 'data-ccv-v2-project-create': '' }, '创建', act.create, UI2_STYLE.btnPrim))
+        row4.appendChild(btn({ 'data-ccv-v2-project-cancel': '' }, '取消', act.closeForm))
+        fp.appendChild(row4)
+        if (form.err) fp.appendChild(errLine('data-ccv-v2-form-err'))
+        wrap.appendChild(fp)
+      } else if (ui.menu) {
+        var mp = panel({ 'data-ccv-v2-project-menu-panel': '' })
+        mp.appendChild(btn({ 'data-ccv-v2-project-rename': '', style: UI2_STYLE.menuItem },
+          '重命名项目…', act.rename))
+        mp.appendChild(btn({ 'data-ccv-v2-project-delete': '',
+          style: Object.assign({}, UI2_STYLE.menuItem, UI2_STYLE.menuItemDanger) }, '删除项目…', act.remove))
+        wrap.appendChild(mp)
+      } else if (ui.rename) {
+        var rp = panel({ 'data-ccv-v2-project-rename-box': '' })
+        rp.appendChild(ccvUi2PbEl(doc, 'span', {}, '项目新名'))
+        var rIn = ccvUi2PbEl(doc, 'input', {
+          'data-ccv-v2-project-rename-input': '',
+          style: Object.assign({}, UI2_STYLE.pbfield, { width: '170px' }),
+        })
+        rIn.value = String(ui.name || s.project || '')
+        rIn.addEventListener('input', function (ev) {
+          if (act.renameName) act.renameName(ev && ev.target ? ev.target.value : rIn.value)
+        })
+        rIn.addEventListener('keydown', function (ev) {
+          if (!ev) return
+          if (ev.key === 'Enter' && act.renameOK) {
+            if (ev.preventDefault) ev.preventDefault()
+            stop(ev)
+            act.renameOK(rIn.value)
+          } else if ((ev.key === 'Escape' || ev.key === 'Esc') && act.cancel) {
+            if (ev.preventDefault) ev.preventDefault()
+            stop(ev)
+            act.cancel()
+          }
+        })
+        rp.appendChild(rIn)
+        var rRow = ccvUi2PbEl(doc, 'div', { style: UI2_STYLE.popRow })
+        rRow.appendChild(btn({ 'data-ccv-v2-project-rename-ok': '' }, '保存',
+          function () { if (act.renameOK) act.renameOK(rIn.value) }, UI2_STYLE.btnPrim))
+        rRow.appendChild(btn({ 'data-ccv-v2-project-cancel': '' }, '取消', act.cancel))
+        rp.appendChild(rRow)
+        if (ui.err) rp.appendChild(errLine('data-ccv-v2-project-err'))
+        wrap.appendChild(rp)
+      } else if (ui.del) {
+        var dp = panel({ 'data-ccv-v2-project-delete-box': '' })
+        dp.appendChild(ccvUi2PbEl(doc, 'span', { 'data-ccv-v2-project-delete-confirm': '' },
+          '删除项目「' + String(s.project || '') + '」？会移到回收站 .trash，可人工恢复。'))
+        var dRow = ccvUi2PbEl(doc, 'div', { style: UI2_STYLE.popRow })
+        dRow.appendChild(btn({ 'data-ccv-v2-project-delete-ok': '' }, '确认删除', act.delOK, UI2_STYLE.btnPrim))
+        dRow.appendChild(btn({ 'data-ccv-v2-project-cancel': '' }, '取消', act.cancel))
+        dp.appendChild(dRow)
+        if (ui.err) dp.appendChild(errLine('data-ccv-v2-project-err'))
+        wrap.appendChild(dp)
+      } else if (ui.err) {
+        var ep = panel({ 'data-ccv-v2-project-err-box': '' })
+        ep.appendChild(errLine('data-ccv-v2-project-err'))
+        ep.appendChild(btn({ 'data-ccv-v2-project-err-ok': '' }, '知道了', act.dismissErr))
+        wrap.appendChild(ep)
+      }
+      return wrap
+    }
+
     function ccvUi2InitialState() {
       return {
         phase: 'load',               // load | ready | empty | noProject | error
@@ -684,6 +953,10 @@
         viewDirty: false,
         lastPage: {},
         conflict: null,
+        projSlot: null,        // 视图表头左侧槽（renderProjectBar 给的）
+        pbAway: null,          // 项目浮层的「点别处 / Esc」document 监听
+        projBarSig: '',        // 上次画项目条时的状态签名（相同就不重画，保住输入焦点）
+        lastState: null,       // 最近一次已提交的 state（异步链路里用）
       }
     }
 
@@ -695,6 +968,9 @@
       var ctlRef = React.useRef(null)
       if (!ctlRef.current) ctlRef.current = ccvUi2MakeCtl()
       var C = ctlRef.current
+      // 渲染期把"最新已提交 state"记在 C 上：异步链路（拉页面 → 挂视图 → 画项目条）
+      //   里要用它，而组件又**不能**再加 hook（test-client-split 锁着恰好 4 个 hook）
+      C.lastState = state
 
       function upd(patch) {
         if (C.dead) return
@@ -706,6 +982,7 @@
         upd({ phase: 'error', msg: text, error: text })
       }
       function destroyView() {
+        C.projSlot = null
         if (C.handle && typeof C.handle.destroy === 'function') {
           try { C.handle.destroy() } catch (_) {}
         }
@@ -725,6 +1002,141 @@
           return '已保存 · ' + hh + ':' + mm + ':' + ss
         }
         return '已保存'
+      }
+
+      function docOf() {
+        try {
+          if (typeof document !== 'undefined' && document) return document
+          if (typeof window !== 'undefined' && window && window.document) return window.document
+        } catch (_) {}
+        return null
+      }
+
+      // ── 项目条：画进视图表头左侧的槽（renderProjectBar 交出来的那个元素）──
+      function drawProjBar(s) {
+        if (C.dead) return
+        var host = C.projSlot
+        if (!host || typeof host.appendChild !== 'function') return
+        var d = docOf()
+        if (!d || typeof d.createElement !== 'function') return
+        var view = s || C.lastState || {}
+        // 挂载发生在 setState 之后、下一次 render 之前 —— 这时用最近一次 render 的 state
+        //   可能还没有项目列表；用 C 上的最新值兜一下，避免表头闪一下「还没有项目」
+        if (!(view.projects && view.projects.length) && (C.projects || []).length) {
+          view = Object.assign({}, view, {
+            projects: C.projects,
+            project: C.project || view.project || '',
+            phase: view.phase || 'ready',
+          })
+        }
+        try {
+          if ('innerHTML' in host || host.innerHTML !== undefined) host.innerHTML = ''
+          var bar = ccvUi2BuildProjBar(d, view, projBarAct())
+          if (bar) host.appendChild(bar)
+        } catch (e) {
+          ccvUi2Log('项目条绘制失败：' + ((e && e.message) || e))
+          return
+        }
+        syncProjDocListeners(view)
+      }
+
+      // 只有「项目条该变」的字段变了才重画；输入框里的纯文字不在签名里
+      //   → 打字时不会重画 → 不丢焦点（test-client-split 也锁着组件恰好 4 个 hook，不能加 effect）
+      function projBarSig(s) {
+        var names = []
+        var list = (s && s.projects) || []
+        for (var i = 0; i < list.length; i++) {
+          var p = list[i] || {}
+          names.push(String(p.name || '') + ':' + (Number(p.pages) || 0))
+        }
+        var u = (s && s.projUI) || {}
+        var f = (s && s.form) || {}
+        return [s && s.phase, s && s.project, names.join(','), u.menu, u.rename, u.del, u.err,
+          f.open, f.preset, f.err, s && s.busy].join('\u0001')
+      }
+      function syncProjBar(s) {
+        if (!C.projSlot) return
+        var sig = projBarSig(s)
+        if (sig === C.projBarSig) return
+        C.projBarSig = sig
+        drawProjBar(s)
+      }
+
+      function projPopoverOpen(s) {
+        var u = (s && s.projUI) || {}
+        return !!((s && s.form && s.form.open) || u.menu || u.rename || u.del)
+      }
+
+      // 项目浮层开着才挂「点别处 / Esc 收起」；关掉就摘（destroy/cleanup 也会摘）
+      function syncProjDocListeners(s) {
+        var d = docOf()
+        if (!d || typeof d.addEventListener !== 'function') return
+        var open = projPopoverOpen(s || C.lastState)
+        if (open && !C.pbAway) {
+          C.pbAway = {
+            click: function () { closeProjPopovers() },
+            key: function (ev) {
+              if (ev && (ev.key === 'Escape' || ev.key === 'Esc')) closeProjPopovers()
+            },
+          }
+          d.addEventListener('click', C.pbAway.click)
+          d.addEventListener('keydown', C.pbAway.key)
+        } else if (!open && C.pbAway) {
+          try { d.removeEventListener('click', C.pbAway.click) } catch (_) {}
+          try { d.removeEventListener('keydown', C.pbAway.key) } catch (_) {}
+          C.pbAway = null
+        }
+      }
+
+      function closeProjPopovers() {
+        setSt(function (prev) {
+          var pu = prev.projUI || {}
+          if (!(prev.form && prev.form.open) && !pu.menu && !pu.rename && !pu.del) return prev
+          return Object.assign({}, prev, {
+            form: Object.assign({}, prev.form, { open: false }),
+            projUI: Object.assign({}, prev.projUI, { menu: false, rename: false, del: false }),
+          })
+        })
+      }
+
+      // 菜单互斥的另一半：客户端要开自己的浮层前，先把视图的导出/缩放下拉收起
+      function closeViewMenus() {
+        if (C.handle && typeof C.handle.closeMenus === 'function') {
+          try { C.handle.closeMenus() } catch (_) {}
+        }
+      }
+
+      // 把写队列状态同步到视图表头那颗保存圆点
+      function syncSaveDot(s) {
+        var h = C.handle
+        if (!h || typeof h.setSaveState !== 'function') return
+        var v = s || C.lastState || {}
+        if (C.queue) {
+          try { v = Object.assign({}, v, { save: C.queue.state() }) } catch (_) {}
+        }
+        try { h.setSaveState(ccvUi2DotState(v, v.viewDirty), saveLabel(v)) } catch (_) {}
+      }
+
+      function projBarAct() {
+        return {
+          select: function (v) { onProjectChange({ target: { value: v } }) },
+          newProject: openForm,
+          menu: openProjectMenu,
+          rename: startProjectRename,
+          remove: startProjectDelete,
+          cancel: cancelProjectUI,
+          renameName: function (v) { patchProjUI({ name: String(v == null ? '' : v), err: '' }) },
+          renameOK: function (v) { submitProjectRename(v) },
+          delOK: confirmProjectDelete,
+          dismissErr: function () { patchProjUI({ err: '' }) },
+          newName: function (v) { patchForm({ name: String(v == null ? '' : v), err: '' }) },
+          newPreset: function (v) { patchForm({ preset: String(v || 'phone'), err: '' }) },
+          newW: function (v) { patchForm({ w: String(v == null ? '' : v), err: '' }) },
+          newH: function (v) { patchForm({ h: String(v == null ? '' : v), err: '' }) },
+          newPlatform: function (v) { patchForm({ platform: String(v || 'web'), err: '' }) },
+          create: createProject,
+          closeForm: closeForm,
+        }
       }
 
       // ── 模块加载（先渲染器、后 v2 视图；版本不符给可读错误）──
@@ -926,6 +1338,14 @@
             project: { name: info.name, size: info.size.slice(), platform: info.platform },
             pages: pages,
             page: folded,
+            // 关键接缝（2026-11-28）：视图在表头最左侧留 .ccv2-projslot，建好后调它；
+            //   客户端把自己的项目选择器 DOM 画进这个槽 → 顶栏只有一排
+            renderProjectBar: function (slotEl) {
+              C.projSlot = slotEl || null
+              C.projBarSig = ''
+              drawProjBar(C.lastState)
+              syncSaveDot(C.lastState)
+            },
             callbacks: makeCallbacks(),
           }) || null
         } catch (e) {
@@ -965,6 +1385,8 @@
           onReorderPages: function (ids) { reorderPages(ids) },
           onExport: function (format) { exportProject(format) },
           onDuplicatePage: function (id) { duplicatePage(id) },
+          // 视图开了表头菜单（导出 / 缩放）→ 收起客户端的项目 ⋯ 菜单（两个菜单互斥）
+          onMenuOpen: function () { closeProjPopovers() },
           onDirtyChange: function (dirty) {
             C.viewDirty = !!dirty
             upd({ viewDirty: !!dirty })
@@ -1057,14 +1479,23 @@
       }
       function openProjectMenu() {
         if (C.dead || !C.project) return
-        patchProjUI({ menu: !state.projUI.menu, rename: false, del: false, err: '' })
+        closeViewMenus()
+        setSt(function (prev) {
+          var open = !prev.projUI.menu
+          return Object.assign({}, prev, {
+            form: Object.assign({}, prev.form, { open: false }),
+            projUI: Object.assign({}, prev.projUI, { menu: open, rename: false, del: false, err: '' }),
+          })
+        })
       }
       function startProjectRename() {
         if (!C.project) return
+        closeViewMenus()
         patchProjUI({ menu: false, rename: true, del: false, name: C.project, err: '' })
       }
       function startProjectDelete() {
         if (!C.project) return
+        closeViewMenus()
         patchProjUI({ menu: false, rename: false, del: true, err: '' })
       }
       function cancelProjectUI() {
@@ -1274,13 +1705,22 @@
         })
       }
       function openForm() {
-        patchForm(Object.assign(ccvUi2InitialForm(), { open: true }))
+        if (C.dead) return
+        closeViewMenus()
+        setSt(function (prev) {
+          return Object.assign({}, prev, {
+            form: Object.assign(ccvUi2InitialForm(), { open: true }),
+            projUI: Object.assign({}, prev.projUI, { menu: false, rename: false, del: false, err: '' }),
+          })
+        })
       }
       function closeForm() {
-        patchForm(Object.assign(ccvUi2InitialForm(), { open: false }))
+        setSt(function (prev) {
+          return Object.assign({}, prev, { form: ccvUi2InitialForm() })
+        })
       }
       function createProject() {
-        var f = state.form
+        var f = (C.lastState && C.lastState.form) || ccvUi2InitialForm()
         var name = String(f.name || '').trim()
         var size = (f.preset === 'custom') ? [Number(f.w), Number(f.h)] : ccvUi2SizeOfPreset(f.preset)
         var platform = (UI2_PLATFORMS.indexOf(f.platform) >= 0) ? f.platform : 'web'
@@ -1468,10 +1908,15 @@
       function renderTree() {
         var s = state
         var kids = []
-        kids.push(h('div', { key: 'status', 'data-ccv-v2-status': '', style: UI2_STYLE.status },
-          h('span', { key: 't' },
-            '项目「' + (s.project || '未选') + '」 · ' + s.pages.length + ' 个页面 · ' + saveLabel(s))
-        ))
+        // 渲染期同步「项目条」和「保存圆点」：只动视图自己建的 DOM（React 不管那块），
+        //   不加 hook（组件 hook 数被 test-client-split 锁着）；纯打字不在签名里 → 不重画
+        C.lastState = s
+        syncSaveDot(s)
+        syncProjBar(s)
+        // 2026-11-28（计划 C）：视图挂着时，项目名 / 页数 / 保存状态都在视图表头那一排里
+        //   （项目选择器由 renderProjectBar 画进表头槽）——不再单独渲染状态行 + 项目行。
+        //   没有视图（空项目 / 无项目 / 载入失败）时才退回兜底项目行，否则连项目都切不了。
+        var viewLive = !!(C.handle && s.phase === 'ready')
         if (s.notice) {
           kids.push(h('div', { key: 'notice', 'data-ccv-v2-notice': '', style: UI2_STYLE.notice },
             h('span', { key: 'n' }, s.notice),
@@ -1495,7 +1940,7 @@
             }, '重试')
           ))
         }
-        kids.push(renderProjectRow())
+        if (!viewLive) kids.push(renderProjectRow())
         if (s.phase === 'noProject') kids.push(renderNoProject())
         if (s.phase === 'empty') kids.push(renderEmpty())
         if (s.phase === 'error' && s.msg) {
@@ -1529,7 +1974,11 @@
             post: postWrite,
             onState: function (s) {
               if (C.dead) return
-              upd({ save: s })
+              // 队列已经「全部落盘」时，视图那边遗留的 dirty 标记也该放下了 ——
+              //   否则表头圆点保存成功后还一直显示「未保存」（旧的 status 行同病）
+              var savedClean = !!(s && s.status === 'saved' && !(Number(s.unsaved) > 0))
+              if (savedClean) C.viewDirty = false
+              upd(savedClean ? { save: s, viewDirty: false } : { save: s })
               if (C.guard) {
                 try { C.guard.sync() } catch (_) {}
               }
@@ -1561,8 +2010,19 @@
           }
         } catch (_) {}
         try { if (C.guard) C.guard.off() } catch (_) {}
+        // 项目浮层的 document 监听在卸载时**必须**摘掉（不能只在关面板时摘）
+        try {
+          var d = docOf()
+          if (C.pbAway && d && typeof d.removeEventListener === 'function') {
+            d.removeEventListener('click', C.pbAway.click)
+            d.removeEventListener('keydown', C.pbAway.key)
+          }
+        } catch (_) {}
+        C.pbAway = null
         destroyView()
       }
+
+      // 项目条重画 + 保存圆点同步在 renderTree() 里做（不加 hook：hook 数被 test-client-split 锁着）
 
       React.useEffect(function () {
         boot()

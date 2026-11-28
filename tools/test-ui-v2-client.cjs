@@ -211,6 +211,116 @@ function pageOf(id, name, text, extra) {
   return Object.assign(page, extra || {})
 }
 
+/* ── 极简 DOM 桩（只服务「项目选择器画进视图表头槽」这一条）──────────
+   · 为什么客户端要自己画 DOM：表头槽是 lib/ui/ui-view2.js 建的普通节点，
+     塞不进 React 渲染树；把 React 渲染出来的节点搬走又会在卸载时让 React
+     removeChild 报错。所以项目条改成 document.createElement 画（见任务书「关键接缝」）。
+   · 这里实现够用的 appendChild / 属性 / 事件冒泡 / querySelector。 */
+function matchToken(el, tok) {
+  const t = String(tok)
+  if (!t) return false
+  if (t.charAt(0) === '[') {
+    const m = t.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/)
+    if (!m) return false
+    const v = el.getAttribute(m[1])
+    if (m[2] == null) return v != null
+    return v === m[2]
+  }
+  if (t.charAt(0) === '.') {
+    return String(el.getAttribute('class') || '').split(/\s+/).indexOf(t.slice(1)) >= 0
+  }
+  if (t.charAt(0) === '#') return el.getAttribute('id') === t.slice(1)
+  if (t === '*') return true
+  return el.tagName === t.toUpperCase()
+}
+function elMatch(el, sel) {
+  const parts = String(sel).trim().split(/\s+/).filter(function (x) { return !!x })
+  if (!parts.length) return false
+  return parts.every(function (tok) { return matchToken(el, tok) })
+}
+function queryAllIn(root, sel) {
+  const out = []
+  function walk(node) {
+    for (const c of node.children) {
+      if (elMatch(c, sel)) out.push(c)
+      walk(c)
+    }
+  }
+  walk(root)
+  return out
+}
+function makeElStub(tag) {
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    attrs: {}, children: [], parentNode: null, _text: '', _html: '', _listeners: {},
+    style: { cssText: '' }, value: '', disabled: false, checked: false, _doc: null,
+    setAttribute: function (k, v) { el.attrs[String(k)] = String(v) },
+    getAttribute: function (k) {
+      return Object.prototype.hasOwnProperty.call(el.attrs, String(k)) ? el.attrs[String(k)] : null
+    },
+    removeAttribute: function (k) { delete el.attrs[String(k)] },
+    hasAttribute: function (k) { return Object.prototype.hasOwnProperty.call(el.attrs, String(k)) },
+    appendChild: function (c) {
+      if (!c) return c
+      if (c.parentNode && c.parentNode.children) {
+        const i = c.parentNode.children.indexOf(c)
+        if (i >= 0) c.parentNode.children.splice(i, 1)
+      }
+      c.parentNode = el
+      el.children.push(c)
+      return c
+    },
+    removeChild: function (c) {
+      const i = el.children.indexOf(c)
+      if (i >= 0) { el.children.splice(i, 1); c.parentNode = null }
+      return c
+    },
+    remove: function () { if (el.parentNode) el.parentNode.removeChild(el) },
+    addEventListener: function (t, fn) { (el._listeners[t] = el._listeners[t] || []).push(fn) },
+    removeEventListener: function (t, fn) {
+      const a = el._listeners[t]
+      if (!a) return
+      const i = a.indexOf(fn)
+      if (i >= 0) a.splice(i, 1)
+    },
+    fire: function (type, extra) {
+      const ev = extra || {}
+      if (!ev.target) ev.target = el
+      if (!ev.preventDefault) ev.preventDefault = function () { this.defaultPrevented = true }
+      if (!ev.stopPropagation) ev.stopPropagation = function () { this._stop = true }
+      let node = el
+      while (node) {
+        const arr = (node._listeners && node._listeners[type] ? node._listeners[type] : []).slice()
+        for (const fn of arr) { fn.call(node, ev); if (ev._stop) return ev }
+        node = node.parentNode || null
+      }
+      const dl = (el._doc && el._doc._listeners) || []
+      for (const l of dl.slice()) {
+        if (l.type === type) { l.fn(ev); if (ev._stop) return ev }
+      }
+      return ev
+    },
+    click: function () { return el.fire('click') },
+    focus: function () {}, blur: function () {},
+    getBoundingClientRect: function () { return { top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0 } },
+    querySelector: function (sel) { return queryAllIn(el, sel)[0] || null },
+    querySelectorAll: function (sel) { return queryAllIn(el, sel) },
+  }
+  Object.defineProperty(el, 'textContent', {
+    get: function () {
+      let s = el._text || ''
+      for (const c of el.children) s += c.textContent
+      return s
+    },
+    set: function (v) { el._text = String(v == null ? '' : v); el.children = [] },
+  })
+  Object.defineProperty(el, 'innerHTML', {
+    get: function () { return el._html },
+    set: function (v) { el._html = String(v == null ? '' : v); el.children = []; el._text = '' },
+  })
+  return el
+}
+
 function makeEnv(opt) {
   opt = opt || {}
   const clock = makeClock()
@@ -229,6 +339,8 @@ function makeEnv(opt) {
     registered: null,
     registeredCards: 0,
     mounts: [],
+    mountErrors: [],
+    liveMount: null,
     projectRenames: [],
     projectDeletes: [],
     pageDuplicates: [],
@@ -256,15 +368,20 @@ function makeEnv(opt) {
     (pagesByProject[pj] || []).forEach(function (p) { revs[p.id] = p.rev || 'r0' })
   })
 
-  const hostEl = {
-    tagName: 'DIV', innerHTML: '',
-    appendChild: function () {}, removeChild: function () {}, remove: function () {},
-    setAttribute: function () {}, getAttribute: function () { return null },
-    addEventListener: function () {}, removeEventListener: function () {},
-    querySelector: function () { return null }, querySelectorAll: function () { return [] },
-    getBoundingClientRect: function () { return { top: 0, left: 0, width: 800, height: 600 } },
-    clientWidth: 800, clientHeight: 600, style: {},
+  const docListeners = []
+  function fireDoc(type, extra) {
+    const ev = extra || {}
+    if (!ev.preventDefault) ev.preventDefault = function () { this.defaultPrevented = true }
+    if (!ev.stopPropagation) ev.stopPropagation = function () { this._stop = true }
+    for (const l of docListeners.slice()) {
+      if (l.type === type) l.fn(ev)
+    }
+    return ev
   }
+
+  const hostEl = makeElStub('div')
+  hostEl.clientWidth = 800
+  hostEl.clientHeight = 600
 
   const blobSeq = { n: 0 }
   const win = {
@@ -274,14 +391,29 @@ function makeEnv(opt) {
     clearTimeout: clock.clearTimeout,
     __ccvFeatures: { views: {} },
     __v2Mount: function (el, opts) {
+      // 真视图会自己建 .ccv2-projslot 并调用 renderProjectBar(slot)；桩照做一遍，
+      //   让「客户端把项目选择器画进槽里」这件事在测试里是可观测的。
+      const slot = makeElStub('div')
+      slot._doc = documentStub
+      slot.setAttribute('data-fake-projslot', '1')
       const handle = {
-        el: el, opts: opts || {}, refreshCalls: [], destroyCount: 0,
+        el: el, opts: opts || {}, projSlot: slot, refreshCalls: [], destroyCount: 0,
+        setSaveCalls: [], closeMenusCalls: 0,
         refresh: function (p) { this.refreshCalls.push(p) },
-        destroy: function () { this.destroyCount++ },
+        destroy: function () {
+          this.destroyCount++
+          if (rec.liveMount === handle) rec.liveMount = null
+        },
         getPage: function () { return this.opts.page },
         setZoom: function () {},
+        setSaveState: function (st, title) { this.setSaveCalls.push([st, title || '']) },
+        closeMenus: function () { this.closeMenusCalls++ },
       }
       rec.mounts.push(handle)
+      rec.liveMount = handle
+      if (typeof handle.opts.renderProjectBar === 'function') {
+        try { handle.opts.renderProjectBar(slot) } catch (e) { rec.mountErrors.push((e && e.message) || String(e)) }
+      }
       return handle
     },
   }
@@ -300,18 +432,26 @@ function makeEnv(opt) {
   win.__ccvFeatures.views.ui = v1
 
   const documentStub = {
+    _listeners: docListeners,
     createElement: function (tag) {
-      const a = {
-        tagName: String(tag).toUpperCase(), attrs: {}, clicked: false,
-        setAttribute: function (k, v) { a.attrs[k] = String(v) },
+      const el = makeElStub(tag)
+      el._doc = documentStub
+      if (String(tag).toLowerCase() === 'a') {
+        // 下载桩：点一下就把 href/download 记进 rec.downloads
+        el.click = function () {
+          el.clicked = true
+          rec.downloads.push({ filename: el.download || el.attrs.download, href: el.href || el.attrs.href })
+        }
       }
-      a.click = function () {
-        a.clicked = true
-        rec.downloads.push({ filename: a.download || a.attrs.download, href: a.href || a.attrs.href })
-      }
-      return a
+      return el
     },
-    body: { appendChild: function () {} },
+    body: makeElStub('body'),
+    addEventListener: function (t, fn) { docListeners.push({ type: t, fn: fn }) },
+    removeEventListener: function (t, fn) {
+      for (let i = 0; i < docListeners.length; i++) {
+        if (docListeners[i].type === t && docListeners[i].fn === fn) { docListeners.splice(i, 1); return }
+      }
+    },
   }
 
   function jsonRes(status, body) {
@@ -557,6 +697,24 @@ function makeEnv(opt) {
   }
   env.render = function () { env.tree = rt.render(env.comp); return env.tree }
   env.lastMount = function () { return rec.mounts[rec.mounts.length - 1] || null }
+  env.liveMount = function () { return rec.liveMount || null }
+  env.fireDoc = fireDoc
+  env.docListenerCount = function () { return docListeners.length }
+  // 项目选择器当前所在位置：视图挂着时在表头槽里，没挂时在 React 的兜底行里
+  env.projSel = function () {
+    const live = rec.liveMount
+    if (live && live.projSlot) {
+      const el = live.projSlot.querySelector('[data-ccv-v2-project]')
+      return el ? { el: el, dom: true, value: el.value } : null
+    }
+    const node = byAttr(env.tree, 'data-ccv-v2-project')
+    return node ? { el: node, dom: false, value: node.props && node.props.value } : null
+  }
+  env.elIn = function (selector) {
+    const live = rec.liveMount
+    if (!live || !live.projSlot) return null
+    return live.projSlot.querySelector(selector)
+  }
   env.load = function () {
     const tail = '\n; return {' + WANT.map(function (n) {
       return n + ': (typeof ' + n + ' === "function" ? ' + n + ' : null)'
@@ -633,22 +791,33 @@ async function main() {
     const env = await bootInner({})
     base = env
     ok('客户端导出了 CcvUiCanvasV2View', typeof env.api.CcvUiCanvasV2View === 'function')
-    ok('状态行有项目名和页面数', hasText(env.tree, '项目「pj-a」') && hasText(env.tree, '2 个页面'), allText(env.tree).slice(0, 200))
-    const sel = byAttr(env.tree, 'data-ccv-v2-project')
-    ok('顶部项目下拉存在', !!sel)
-    const opts = sel ? nodesOf(sel, function (n) { return n.type === 'option' }) : []
+    const m = env.lastMount()
+    const slot = m && m.projSlot
+    ok('挂载时视图调用 renderProjectBar(slot)（表头左侧槽交出来了）',
+      !!(m && typeof m.opts.renderProjectBar === 'function' && slot))
+    const selEl = slot ? slot.querySelector('[data-ccv-v2-project]') : null
+    ok('客户端把项目选择器画进了槽（不是自己再占一整行）', !!selEl)
+    ok('React 树里不再有独立一整行项目条', !byAttr(env.tree, 'data-ccv-v2-projectbar'),
+      allText(env.tree).slice(0, 200))
+    ok('原来的「项目「…」· N 个页面 · 已保存」状态行已删掉（信息进表头）',
+      !byAttr(env.tree, 'data-ccv-v2-status'))
+    const opts = selEl ? selEl.children.filter(function (c) { return c.tagName === 'OPTION' }) : []
     ok('下拉里有 2 个项目', opts.length === 2, '实际 ' + opts.length)
-    ok('首屏默认选中第一个项目', sel && sel.props.value === 'pj-a', sel && sel.props.value)
+    ok('首屏默认选中第一个项目', selEl && selEl.value === 'pj-a', selEl && selEl.value)
+    ok('选项里带页面数（pj-a（2 页））',
+      opts.some(function (o) { return /pj-a（2 页）/.test(o.textContent) }),
+      opts.map(function (o) { return o.textContent }).join(' | '))
+    ok('「＋新建项目」「⋯」也在同一排里',
+      !!slot.querySelector('[data-ccv-v2-project-new]') && !!slot.querySelector('[data-ccv-v2-project-menu]'))
     ok('模块按契约顺序加载：先 ui-canvas.js 再 ui-view2.js',
       (function () {
         const a = env.rec.requests.findIndex(function (r) { return r.url.indexOf('/api/canvas/ui/ui-canvas.js') === 0 })
         const b = env.rec.requests.findIndex(function (r) { return r.url.indexOf('/api/canvas/ui/ui-view2.js') === 0 })
         return a >= 0 && b > a
       })())
-    ok('v2 视图模块请求带了期望版本参数 v=v2-2026-11-26',
-      !!env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 && r.url.indexOf('v=v2-2026-11-26') >= 0 }))
+    ok('v2 视图模块请求带了期望版本参数 v=v2-2026-11-28',
+      !!env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 && r.url.indexOf('v=v2-2026-11-28') >= 0 }))
 
-    const m = env.lastMount()
     ok('挂载了视图', !!m && m.el === env.hostEl)
     ok('mount 传 project.name = pj-a', m && m.opts.project && m.opts.project.name === 'pj-a')
     ok('mount 传 project.size = [400,900]', m && JSON.stringify(m.opts.project.size) === '[400,900]')
@@ -661,9 +830,12 @@ async function main() {
       'onDeletePage', 'onReorderPages', 'onExport', 'onDirtyChange', 'onDuplicatePage']
     ok('mount 传了全部 10 个回调', m && cbNames.every(function (k) { return typeof m.opts.callbacks[k] === 'function' }),
       m ? cbNames.filter(function (k) { return typeof m.opts.callbacks[k] !== 'function' }).join(',') : 'no mount')
+    ok('mount 多传一个 onMenuOpen（视图开菜单时让客户端收起 ⋯ 菜单，互斥）',
+      m && typeof m.opts.callbacks.onMenuOpen === 'function')
 
-    // 选第二个项目
-    sel.props.onChange({ target: { value: 'pj-b' } })
+    // 选第二个项目（直接操作槽里的 <select>，和真人点下拉一样发 change）
+    selEl.value = 'pj-b'
+    selEl.fire('change', { target: selEl })
     await settle(env, 24)
     const pagesReq = lastReq(env, '/v2/pages')
     eq(pagesReq && pagesReq.body, { project: 'pj-b' }, '切项目后 POST /v2/pages 体 = {project:pj-b}')
@@ -674,32 +846,40 @@ async function main() {
     ok('新项目的 pages 已传给视图（1 页）', m2 && m2.opts.pages.length === 1 && m2.opts.pages[0].id === 'p-3')
     ok('pj-b 的页面尺寸继承项目 [768,1024]', m2 && JSON.stringify(m2.opts.page.size) === '[768,1024]')
     ok('pj-b 的平台继承项目 ios', m2 && m2.opts.page.platform === 'ios')
-    ok('状态行跟着切到 pj-b', hasText(env.tree, '项目「pj-b」'))
+    const sel2 = m2 && m2.projSlot ? m2.projSlot.querySelector('[data-ccv-v2-project]') : null
+    eq(sel2 && sel2.value, 'pj-b', '新槽里的选择器跟着切到 pj-b')
   } catch (e) { ok('用例 ② 不抛错', false, e && e.stack) }
   if (base) base.rt.cleanupAll()
 
-  /* ── ③ 新建项目内联表单：平板 768×1024 ─────────────────────────── */
-  section('③ 新建项目内联表单：选平板 → POST /v2/project 体 = {name,size:[768,1024],platform}')
+  /* ── ③ 新建项目浮层：平板 768×1024 ─────────────────────────────── */
+  section('③ 新建项目浮层（表头「＋」）：选平板 → POST /v2/project 体 = {name,size:[768,1024],platform}')
   try {
     const env = await bootInner({})
-    byAttr(env.tree, 'data-ccv-v2-project-new').props.onClick()
+    const newBtn = env.elIn('[data-ccv-v2-project-new]')
+    ok('表头槽里有「＋新建项目」按钮', !!newBtn)
+    if (newBtn) newBtn.fire('click')
     env.render()
-    ok('点「＋ 新建项目…」出现内联表单（不是 prompt）', !!byAttr(env.tree, 'data-ccv-v2-project-form'))
-    byAttr(env.tree, 'data-ccv-v2-project-name').props.onChange({ target: { value: '新项目' } })
+    ok('点「＋」出现浮层表单（不是 prompt、也不另占一排）', !!env.elIn('[data-ccv-v2-project-form]'))
+    const nameIn = env.elIn('[data-ccv-v2-project-name]')
+    ok('表单里有项目名输入框', !!nameIn)
+    if (nameIn) { nameIn.value = '新项目'; nameIn.fire('input', { target: nameIn }) }
     env.render()
-    const sizeSel = byAttr(env.tree, 'data-ccv-v2-project-size')
+    const sizeSel = env.elIn('[data-ccv-v2-project-size]')
     ok('表单里有尺寸选择（手机/平板/网页/自定义）',
-      !!sizeSel && nodesOf(sizeSel, function (n) { return n.type === 'option' }).length === 4)
-    sizeSel.props.onChange({ target: { value: 'tablet' } })
+      !!sizeSel && sizeSel.children.filter(function (c) { return c.tagName === 'OPTION' }).length === 4)
+    if (sizeSel) { sizeSel.value = 'tablet'; sizeSel.fire('change', { target: sizeSel }) }
     env.render()
-    byAttr(env.tree, 'data-ccv-v2-project-create').props.onClick()
+    const createBtn = env.elIn('[data-ccv-v2-project-create]')
+    ok('表单里有「创建」按钮', !!createBtn)
+    if (createBtn) createBtn.fire('click')
     await settle(env, 24)
     const projectReq = env.rec.requests.find(function (r) {
       return /\/api\/canvas\/ui\/v2\/project$/.test(r.url.split('?')[0])
     })
     eq(projectReq && projectReq.body, { name: '新项目', size: [768, 1024], platform: 'web' },
       'POST /v2/project 体 = {name,size:[768,1024],platform}')
-    ok('创建成功后自动选中新项目', hasText(env.tree, '项目「新项目」'), allText(env.tree).slice(0, 160))
+    const selNow = env.projSel()
+    ok('创建成功后自动选中新项目', !!selNow && selNow.value === '新项目', selNow && selNow.value)
     ok('新项目没有页面 → 显示空态', hasText(env.tree, '还没有页面'))
     ok('空态里有「＋ 页面」按钮', !!byAttr(env.tree, 'data-ccv-v2-page-create'))
     ok('切到新项目后立刻拉了页面清单',
@@ -839,7 +1019,7 @@ async function main() {
     cb.onReorderPages(['p-1'])
     await settle(env, 24)
     eq(lastReq(env, '/v2/page/reorder').body, { project: 'pj-a', order: ['p-1'] }, 'POST /v2/page/reorder 体正确')
-    ok('排序后视图仍在（页面没丢）', hasText(env.tree, '项目「pj-a」'))
+    ok('排序后视图仍在（页面没丢）', !!env.liveMount())
     env.rt.cleanupAll()
   } catch (e) { ok('用例 ⑥ 不抛错', false, e && e.stack) }
 
@@ -914,7 +1094,7 @@ async function main() {
     global.window = env.win
     env.render()
     await settle(env, 24)
-    ok('版本不符时界面显示可读错误', hasText(env.tree, 'v2 视图版本不符') && hasText(env.tree, 'v2-2026-11-26'),
+    ok('版本不符时界面显示可读错误', hasText(env.tree, 'v2 视图版本不符') && hasText(env.tree, 'v2-2026-11-28'),
       allText(env.tree).slice(0, 240))
     ok('版本不符不会去拉项目数据（停在错误态）', reqOf(env, '/v2/projects').length === 0)
     env.rt.cleanupAll()
@@ -966,66 +1146,95 @@ async function main() {
     env.rt.cleanupAll()
   } catch (e) { ok('用例 ⑩ 不抛错', false, e && e.stack) }
 
-  /* ── ⑪ 项目 ⋯ 菜单：重命名 / 删除；页面 ⧉ 复制 ───────────────────── */
-  section('⑪ 项目 ⋯ 菜单（重命名/删除）+ 页面复制 ⧉')
+  /* ── ⑪ 项目 ⋯ 菜单：重命名 / 删除；菜单互斥；页面 ⧉ 复制 ─────────── */
+  section('⑪ 项目 ⋯ 菜单（重命名/删除）+ 菜单互斥 + 页面复制 ⧉')
   try {
     // 重命名成功 → POST /v2/project/rename + 刷新列表 + 保持选中
     const env = await bootInner({})
-    byAttr(env.tree, 'data-ccv-v2-project-menu').props.onClick()
+    const menuBtn = env.elIn('[data-ccv-v2-project-menu]')
+    ok('表头槽里有「⋯」按钮', !!menuBtn)
+    if (menuBtn) menuBtn.fire('click')
     env.render()
-    ok('项目行有「⋯」按钮，点开出现菜单面板', !!byAttr(env.tree, 'data-ccv-v2-project-menu-panel'))
+    ok('点「⋯」出现菜单面板', !!env.elIn('[data-ccv-v2-project-menu-panel]'))
     ok('菜单里有「重命名项目…」和「删除项目…」',
-      !!byAttr(env.tree, 'data-ccv-v2-project-rename') && !!byAttr(env.tree, 'data-ccv-v2-project-delete'))
-    byAttr(env.tree, 'data-ccv-v2-project-rename').props.onClick()
+      !!env.elIn('[data-ccv-v2-project-rename]') && !!env.elIn('[data-ccv-v2-project-delete]'))
+    const renameItem = env.elIn('[data-ccv-v2-project-rename]')
+    if (renameItem) renameItem.fire('click')
     env.render()
-    const renameInput = byAttr(env.tree, 'data-ccv-v2-project-rename-input')
-    ok('点「重命名项目…」出现内联输入框（初值 = 当前项目名）',
-      !!renameInput && renameInput.props.value === 'pj-a', renameInput && renameInput.props.value)
-    renameInput.props.onChange({ target: { value: 'pj-a2' } })
+    const renameInput = env.elIn('[data-ccv-v2-project-rename-input]')
+    ok('点「重命名项目…」出现输入框（初值 = 当前项目名）',
+      !!renameInput && renameInput.value === 'pj-a', renameInput && renameInput.value)
+    if (renameInput) { renameInput.value = 'pj-a2'; renameInput.fire('input', { target: renameInput }) }
     env.render()
-    byAttr(env.tree, 'data-ccv-v2-project-rename-ok').props.onClick()
+    const renameOk = env.elIn('[data-ccv-v2-project-rename-ok]')
+    if (renameOk) renameOk.fire('click')
     await settle(env, 24)
     eq(env.rec.projectRenames.length ? env.rec.projectRenames[0] : null, { project: 'pj-a', name: 'pj-a2' },
       'POST /v2/project/rename 体 = {project,name}')
     ok('重命名成功后重新拉项目列表', env.rec.projects.length >= 2, '实际 ' + env.rec.projects.length)
-    ok('重命名后仍选中改名后的项目', hasText(env.tree, '项目「pj-a2」'), allText(env.tree).slice(0, 200))
+    const renamedSel = env.projSel()
+    ok('重命名后仍选中改名后的项目', !!renamedSel && renamedSel.value === 'pj-a2', renamedSel && renamedSel.value)
     ok('重命名后页面清单也按新名重新拉取',
       !!env.rec.requests.find(function (r) { return r.url.indexOf('/v2/pages') >= 0 && r.body && r.body.project === 'pj-a2' }))
+    // 菜单互斥 + 点别处/Esc 收起
+    const live = env.liveMount()
+    const closeCallsBefore = live.closeMenusCalls
+    env.elIn('[data-ccv-v2-project-menu]').fire('click')
+    env.render()
+    ok('⋯ 菜单可以打开', !!env.elIn('[data-ccv-v2-project-menu-panel]'))
+    eq(live.closeMenusCalls, closeCallsBefore + 1, '开项目 ⋯ 菜单 → 调视图 handle.closeMenus()（反向互斥）')
+    live.opts.callbacks.onMenuOpen('export')
+    env.render()
+    ok('视图开菜单 → 客户端 ⋯ 菜单自动收起（互斥）', !env.elIn('[data-ccv-v2-project-menu-panel]'))
+    env.elIn('[data-ccv-v2-project-menu]').fire('click')
+    env.render()
+    env.fireDoc('click')
+    env.render()
+    ok('点别处收起 ⋯ 菜单', !env.elIn('[data-ccv-v2-project-menu-panel]'))
+    env.elIn('[data-ccv-v2-project-menu]').fire('click')
+    env.render()
+    env.fireDoc('keydown', { key: 'Escape' })
+    env.render()
+    ok('Esc 收起 ⋯ 菜单', !env.elIn('[data-ccv-v2-project-menu-panel]'))
+    // 关掉面板后 document 监听要摘干净
+    ok('面板全收起后没留 document 监听', env.docListenerCount() === 0, '实际 ' + env.docListenerCount())
     env.rt.cleanupAll()
 
-    // 重命名失败（409 重名）→ 就地红字
+    // 重命名失败（409 重名）→ 浮层里就地红字
     const bad = await bootInner({
       projectRenameResponse: function () {
         return { status: 409, json: { ok: false, code: 'conflict', error: '项目名称已存在' } }
       },
     })
-    byAttr(bad.tree, 'data-ccv-v2-project-menu').props.onClick()
+    bad.elIn('[data-ccv-v2-project-menu]').fire('click')
     bad.render()
-    byAttr(bad.tree, 'data-ccv-v2-project-rename').props.onClick()
+    bad.elIn('[data-ccv-v2-project-rename]').fire('click')
     bad.render()
-    byAttr(bad.tree, 'data-ccv-v2-project-rename-input').props.onChange({ target: { value: 'pj-b' } })
+    const badInput = bad.elIn('[data-ccv-v2-project-rename-input]')
+    if (badInput) { badInput.value = 'pj-b'; badInput.fire('input', { target: badInput }) }
     bad.render()
-    byAttr(bad.tree, 'data-ccv-v2-project-rename-ok').props.onClick()
+    bad.elIn('[data-ccv-v2-project-rename-ok]').fire('click')
     await settle(bad, 20)
-    const errNode = byAttr(bad.tree, 'data-ccv-v2-project-err')
-    ok('rename 409 → 菜单里就地显示中文原因', !!errNode && /409|重复|已存在/.test(textOf(errNode)),
-      errNode && textOf(errNode))
+    const errNode = bad.elIn('[data-ccv-v2-project-err]')
+    ok('rename 409 → 浮层里就地显示中文原因', !!errNode && /409|重复|已存在/.test(errNode.textContent),
+      errNode && errNode.textContent)
     bad.rt.cleanupAll()
 
     // 删除项目：二次确认（提示回收站）→ 调 delete → 选中下一个项目
     const del = await bootInner({})
-    byAttr(del.tree, 'data-ccv-v2-project-menu').props.onClick()
+    del.elIn('[data-ccv-v2-project-menu]').fire('click')
     del.render()
-    byAttr(del.tree, 'data-ccv-v2-project-delete').props.onClick()
+    del.elIn('[data-ccv-v2-project-delete]').fire('click')
     del.render()
-    const confirm = byAttr(del.tree, 'data-ccv-v2-project-delete-confirm')
+    const confirm = del.elIn('[data-ccv-v2-project-delete-confirm]')
     ok('删除前二次确认，写明「会移到回收站 .trash，可人工恢复」',
-      !!confirm && /回收站/.test(textOf(confirm)) && /\.trash/.test(textOf(confirm)), confirm && textOf(confirm))
-    byAttr(del.tree, 'data-ccv-v2-project-delete-ok').props.onClick()
+      !!confirm && /回收站/.test(confirm.textContent) && /\.trash/.test(confirm.textContent), confirm && confirm.textContent)
+    del.elIn('[data-ccv-v2-project-delete-ok]').fire('click')
     await settle(del, 24)
     eq(del.rec.projectDeletes.length ? del.rec.projectDeletes[0] : null, { project: 'pj-a' },
       '确认删除 → POST /v2/project/delete {project}')
-    ok('删除成功后刷新列表并选中下一个项目（pj-b）', hasText(del.tree, '项目「pj-b」'), allText(del.tree).slice(0, 200))
+    const delSel = del.projSel()
+    ok('删除成功后刷新列表并选中下一个项目（pj-b）', !!delSel && delSel.value === 'pj-b', delSel && delSel.value)
     del.rt.cleanupAll()
 
     // 页面复制 ⧉ → duplicate → 刷新 pages → 选中新页
@@ -1042,6 +1251,39 @@ async function main() {
       dup.lastMount() && dup.lastMount().opts.page && dup.lastMount().opts.page.id)
     dup.rt.cleanupAll()
   } catch (e) { ok('用例 ⑪ 不抛错', false, e && e.stack) }
+
+  /* ── ⑫ 保存圆点同步 + destroy/cleanup 摘监听 ───────────────────── */
+  section('⑫ 保存圆点跟着保存状态走；cleanup 摘掉项目栏 document 监听')
+  try {
+    const env = await bootInner({})
+    const live = env.liveMount()
+    ok('挂载后立刻同步了一次保存状态（handle.setSaveState）', live.setSaveCalls.length >= 1,
+      '实际 ' + live.setSaveCalls.length)
+    ok('初始同步的是 saved', live.setSaveCalls[0] && live.setSaveCalls[0][0] === 'saved',
+      JSON.stringify(live.setSaveCalls))
+    const cb = live.opts.callbacks
+    cb.onDirtyChange(true)
+    await settle(env, 8)
+    ok('有未保存改动 → setSaveState(dirty)', live.setSaveCalls.some(function (c) { return c[0] === 'dirty' }),
+      JSON.stringify(live.setSaveCalls.slice(-3)))
+    cb.onPatch([{ path: 'root.children[0].text', value: '圆点' }])
+    env.render()
+    ok('改动进写队列（dirty）→ 仍报 dirty', live.setSaveCalls.some(function (c) { return c[0] === 'dirty' }))
+    await env.clock.tick(400)
+    await tick(10)
+    env.render()
+    const lastSave = live.setSaveCalls[live.setSaveCalls.length - 1]
+    ok('保存成功后 → setSaveState(saved)（圆点回到绿色）', !!lastSave && lastSave[0] === 'saved',
+      JSON.stringify(live.setSaveCalls.slice(-3)))
+    ok('圆点 title 带上保存时间（已保存 · hh:mm:ss）', !!lastSave && /已保存 · \d{2}:\d{2}:\d{2}/.test(lastSave[1]),
+      lastSave && lastSave[1])
+    // 打开 ⋯ 菜单（会挂 document 监听）后 cleanup，监听必须摘干净
+    env.elIn('[data-ccv-v2-project-menu]').fire('click')
+    env.render()
+    ok('菜单打开时挂了 document 监听', env.docListenerCount() > 0, '实际 ' + env.docListenerCount())
+    env.rt.cleanupAll()
+    ok('cleanup 后项目栏 document 监听已摘掉', env.docListenerCount() === 0, '实际 ' + env.docListenerCount())
+  } catch (e) { ok('用例 ⑫ 不抛错', false, e && e.stack) }
 
   console.log('\n' + '─'.repeat(36))
   console.log('  UI 话布 v2 客户端：' + pass + ' 通过 / ' + fail + ' 失败')
