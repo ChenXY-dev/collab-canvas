@@ -581,7 +581,13 @@ ok(qa('.ccv2-lrow').length >= 6, '图层树列出根 + 全部节点（' + qa('.c
 ok(!!elOf('root.c1', ctx.frame) && !!elOf('root.title', ctx.frame), '画布用 ui-canvas 渲染出了节点（data-ui-path 就位）')
 ok(!!q('.ccv2-fld[data-ccv2-fld="page.name"]'), '未选中时右栏显示「页面」属性面板（不是空白态）')
 eq(txt(q('.ccv2-save')), '已保存', '保存状态初始为「已保存」')
-ok(qa('.ccv2-zoom').length >= 5, '缩放条有 25/50/100/200/适应宽度')
+ok(qa('.ccv2-zoom').length === 1, '缩放条只剩一个下拉触发按钮（不再铺开 5 个）')
+ok(qa('.ccv2-zoommenu .ccv2-zoomit').length === 5, '下拉菜单里有 25/50/100/200/适应宽度 五个选项')
+ok(!!q('.ccv2-zoommenu[hidden]') || q('.ccv2-zoommenu').hasAttribute('hidden'), '下拉默认收起（不占位置）')
+fireOn(q('[data-zoom-trigger]'), 'click')
+ok(!q('.ccv2-zoommenu').hasAttribute('hidden'), '点一下才展开比例清单')
+fireOn(q('[data-zoom-trigger]'), 'click')
+ok(q('.ccv2-zoommenu').hasAttribute('hidden'), '再点一下收起（Esc/点别处也会收）')
 
 // ── ② 页面列表点一下 → onNavigate（再 refresh 换内容）────────────────
 G('② 切页：点页面项 → onNavigate；refresh 换页内容')
