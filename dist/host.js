@@ -304,6 +304,55 @@ try {
 
 // [[CCV-RESTORE-BEGIN]] —— 到 END 之间是「启动/重载时恢复画布」的全部代码。
 // tools/test-host-restore.cjs 会把这一段切出来跑（标记没了它立刻报错，不会悄悄测过期副本）。
+
+// 2026-11-28：把 docsDir 下**没登记过**的 .md 自动补登记（id 由路径哈希决定，稳定且只登记一次）
+async function autoRegisterLooseDocs() {
+  let entries = []
+  try { entries = nodefs.readdirSync(docsDir(), { withFileTypes: true }) } catch (_) { return 0 }
+  const known = new Set()
+  canvases.forEach(function (c) {
+    if (c && c.filePath) {
+      try { known.add(path.resolve(String(c.filePath))) } catch (_) { known.add(String(c.filePath)) }
+    }
+  })
+  let added = 0
+  for (const ent of entries) {
+    try {
+      if (!ent.isFile || !ent.isFile()) continue
+      const name = ent.name
+      if (!/\.md$/i.test(name)) continue
+      if (name.charAt(0) === '.') continue          // .canvases.json / 隐藏文件
+      const full = joinPath(docsDir(), name)
+      const key = path.resolve(full)
+      if (known.has(key)) continue
+      let content = ''
+      try { content = await fs.readText(await fs.resolve(full)) } catch (_) { continue }
+      // id：路径哈希 → 同一文件永远是同一个 id（重启不会重复登记）
+      let h = 5381
+      for (let i = 0; i < key.length; i++) h = (((h << 5) + h + key.charCodeAt(i)) | 0)
+      const id = 'cv-file-' + ('0000000' + (h >>> 0).toString(36)).slice(-7)
+      if (canvases.has(id)) continue
+      canvases.set(id, {
+        id: id,
+        title: name.replace(/\.md$/i, ''),
+        type: 'document',
+        content: content,
+        version: 1,
+        filePath: full,
+        history: [], redoStack: [],
+        dirty: false, updatedAt: Date.now(),
+      })
+      known.add(key)
+      added++
+    } catch (_) { /* 单个文件失败不影响其它 */ }
+  }
+  if (added) {
+    console.log('[collab-canvas] 自动补登记', added, '篇没登记过的 md（会出现在「未归属」组）')
+    try { await persistMeta() } catch (_) {}
+  }
+  return added
+}
+
 async function restore() {
   if (!fs) { console.error('[collab-canvas]', 'fs service unavailable — persistence disabled'); return }
 
@@ -381,6 +430,16 @@ async function restore() {
       })
     }
     if (skippedDup) console.error('[collab-canvas] restore: 共跳过', skippedDup, '条重复记录')
+
+    // 🟢 2026-11-28 主人：「话布文档怎么只有这几个工作区的文档」
+    //   根因：清单只显示**登记表里有**的画布；canvas-docs 下有些 .md 从没登记过
+    //   （手写/迁移/别处生成的）→ 永远不会出现在清单里 ✗
+    //   修法：恢复完登记表后扫一遍 docsDir，把没登记的 .md 补登记（id 由路径哈希决定 →
+    //   同一个文件只会登记一次，重启也不会重复）。它们会落在客户端的「未归属」组里 ✓
+    try { await autoRegisterLooseDocs() } catch (e) {
+      console.error('[collab-canvas] 自动补登记失败（不影响其它功能）:', e && e.message)
+    }
+
     activeId = meta.activeId && canvases.has(meta.activeId) ? meta.activeId : (meta.canvases && meta.canvases[0] && meta.canvases[0].id) || null
     console.log('[collab-canvas]', 'restored', canvases.size, 'canvas(es), root =', docsDirBase())
     // 自愈：本次若是从别的落点读到 rootOverride，立刻把 meta 写回**全部**落点。
