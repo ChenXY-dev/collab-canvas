@@ -172,9 +172,10 @@ async function autoRegisterLooseDocs() {
       let content = ''
       try { content = await fs.readText(await fs.resolve(full)) } catch (_) { continue }
       // id：路径哈希 → 同一文件永远是同一个 id（重启不会重复登记）
-      let h = 5381
-      for (let i = 0; i < key.length; i++) h = (((h << 5) + h + key.charCodeAt(i)) | 0)
-      const id = 'cv-file-' + ('0000000' + (h >>> 0).toString(36)).slice(-7)
+      // ⚠️ 算法抽到 05-mutations.js 的 fileCanvasIdFor，与 /api/canvas/import **共用**
+      //    （两边各写一份 = 同一文件两个 id = 两条记录互相覆盖，2026-09-13 踩过 ✗）
+      const fid = fileCanvasIdFor(full)
+      const id = fid.id
       if (canvases.has(id)) continue
       canvases.set(id, {
         id: id,

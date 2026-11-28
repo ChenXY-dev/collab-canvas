@@ -292,6 +292,95 @@ async function loadFileDoc(filePath, title) {
   return c
 }
 
+// ─── 把「任意目录的 .md」收进话布文档（POST /api/canvas/import）──────────
+// 主人 2026-11-28：查看器已经接管了**所有** .md 预览（标签页上写着「话布文档」），
+//   但「话布文档清单」只认 canvas-docs 里**已登记**的画布 ✗
+//   → 剑三桌宠\CatMusician研究\06-剑三乐器音域实测.md 这种打开了也不进清单 ✗
+//   预期：打开了就应该能在话布文档里看到 ✓（落在客户端的「未归属」组）
+//
+// 三条纪律（任务书）：
+//   ① 幂等：同一个文件（filePath 归一化后比对）只登记一次 ✓
+//   ② **不**加进任何会话组、**不**改 activeId → 保持「未归属」✓
+//   ③ id 算法必须与 04-persistence.js 的 autoRegisterLooseDocs **同一个函数** ★
+//      为什么是硬要求：同一文件两条记录 = 各自持有一份内存内容，
+//      旧的那条一旦保存就把文件覆盖回旧内容（2026-09-13 实测过，见 loadFileDoc 注释）✗✗
+//      → 所以下面这个函数被两边共用，谁也别再复制一份算法（会漂移）
+function fileCanvasIdFor(absPath) {
+  let key
+  try { key = path.resolve(String(absPath)) } catch (_) { key = String(absPath) }
+  // djb2（与 autoRegisterLooseDocs 一字不差：初始 5381、尾 7 位 base36）
+  let h = 5381
+  for (let i = 0; i < key.length; i++) h = (((h << 5) + h + key.charCodeAt(i)) | 0)
+  return { id: 'cv-file-' + ('0000000' + (h >>> 0).toString(36)).slice(-7), key: key }
+}
+// filePath 归一化比较键：同一文件换个斜杠写法 / 大小写（Windows）不该登记成两条
+function canvasFileKey(p) {
+  let key
+  try { key = path.resolve(String(p)) } catch (_) { key = String(p) }
+  return (typeof process !== 'undefined' && process.platform === 'win32') ? key.toLowerCase() : key
+}
+const IMPORT_MAX_BYTES = 2 * 1024 * 1024   // 上限 2MB（任务书）
+
+// 返回 { ok:true, id, title, existed, path? } 或 { ok:false, code, error }
+async function importCanvasFromPath(rawPath) {
+  const raw = String(rawPath == null ? '' : rawPath).trim()
+  if (!raw) return { ok: false, code: 400, error: '缺少 path（要收进来的绝对路径）' }
+  // ① 必须是绝对路径 —— 相对路径会随"当前工作目录"漂移，不能拿来当身份
+  if (!path.isAbsolute(raw)) return { ok: false, code: 400, error: '必须是绝对路径' }
+  let resolved = ''
+  try { resolved = path.resolve(raw) } catch (_) { resolved = '' }
+  if (!resolved) return { ok: false, code: 400, error: '路径无法解析' }
+  // resolve 之后必须还是"它自己"（不能是靠 cwd 拼出来的另一条路径）
+  //   ⚠️ 比较前去掉尾部路径分隔符：'H:/a/b.md/' 与 resolve 出来的 'H:\a\b.md'
+  //      语义上是同一个文件，不该在这里被挡 ✗
+  const trimSep = function (p) { return String(p || '').replace(/[\\/]+$/, '') }
+  let normalized = raw
+  try { normalized = path.normalize(raw) } catch (_) {}
+  if (canvasFileKey(trimSep(resolved)) !== canvasFileKey(trimSep(normalized))) {
+    return { ok: false, code: 400, error: '路径必须先 resolve 成绝对路径再传' }
+  }
+  // ② 只收 markdown（.md / .markdown）
+  if (!/\.(md|markdown)$/i.test(resolved)) return { ok: false, code: 400, error: '只能收 .md / .markdown 文件' }
+  // ③ 必须存在、是文件、可读、≤ 2MB
+  let st = null
+  try { st = nodefs.statSync(resolved) } catch (_) { return { ok: false, code: 400, error: '文件不存在' } }
+  if (!st || !st.isFile()) return { ok: false, code: 400, error: '不是文件' }
+  if (st.size > IMPORT_MAX_BYTES) return { ok: false, code: 400, error: '文件超过 2MB 上限' }
+  // ④ 幂等：已登记（按归一化 filePath 比对）就直接回已有的 id
+  const key = canvasFileKey(resolved)
+  let existing = null
+  canvases.forEach(function (c) {
+    if (existing || !c || !c.filePath) return
+    if (canvasFileKey(c.filePath) === key) existing = c
+  })
+  if (existing) return { ok: true, id: existing.id, title: existing.title, existed: true }
+  // ⑤ 读内容（读不出来 = 不可读 → 400，绝不登记半截记录）
+  let content = ''
+  try { content = nodefs.readFileSync(resolved, 'utf8') } catch (e) {
+    return { ok: false, code: 400, error: '文件读不出来：' + (e && e.message) }
+  }
+  // ⑥ 登记
+  const fid = fileCanvasIdFor(resolved)
+  if (canvases.has(fid.id)) {
+    // 极罕见：不同路径哈希撞了同一个 id。**绝不覆盖已有记录**，明确报错更好排查
+    const c0 = canvases.get(fid.id)
+    return { ok: false, code: 409, error: '画布 id 冲突：' + fid.id + '（已属于《' + ((c0 && c0.title) || '?') + '》）' }
+  }
+  const title = baseName(resolved).replace(/\.(md|markdown)$/i, '') || '未命名'
+  const c = {
+    id: fid.id, title: title, type: 'document', content: content, version: 1,
+    // 存正斜杠（与 canvasMdPath / autoRegisterLooseDocs 一致；Windows 下照常能读）
+    filePath: String(resolved).replace(/\\/g, '/'),
+    history: [], redoStack: [], dirty: false, updatedAt: Date.now(),
+  }
+  canvases.set(c.id, c)
+  // ⚠️ 刻意**不**调 sessAdd / sessAddExclusive、**不**动 activeId（任务书：保持未归属）✓
+  try { await persistMeta() } catch (e) {
+    console.error('[collab-canvas] import 后写 meta 失败（内存里已收进来）:', e && e.message)
+  }
+  return { ok: true, id: c.id, title: c.title, existed: false, path: canvasMdPath(c) }
+}
+
 async function setRootDoc(newRoot) {
   const oldBase = docsDirBase()
   setRoot(newRoot)

@@ -228,6 +228,22 @@ function initCanvasHttpEndpoints(ctx, webServer) {
     }
     httpJson(res, { ok: true, id: c.id, title: c.title, content: c.content, version: c.version, path: canvasMdPath(c), canUndo: canUndo(c), canRedo: canRedo(c) })
   }}))
+  // POST /api/canvas/import —— body { path }，把**任意目录**的 .md 收进话布文档
+  //   主人 2026-11-28：查看器接管了所有 .md 预览（标签上写着「话布文档」），
+  //     但清单只认已登记的画布 → 剑三桌宠\…\06-剑三乐器音域实测.md 打开了却不在清单里 ✗
+  //     预期：打开了就应该能在话布文档里看到 ✓ → 查看器发现 id 为空就自动调这里 ✓
+  //   幂等：同一文件（filePath 归一化比对）只登记一次（existed:true）✓
+  //   归属：**不**加会话组、**不**改 activeId → 落「未归属」✓（任务书）
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/import', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = await importCanvasFromPath(body && body.path)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
+      if (!r.existed) console.log('[collab-canvas] 收进话布文档:', r.id, '→', r.title)
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
   // GET /api/canvas/changes?since=N —— 画布端轮询「AI 刚改了哪儿」
   // 为什么用轮询而不是推送：客户端已经有现成的取数习惯（读文档、报日志都是普通请求），
   // 加一条推送通道要新增一套连接生命周期管理，收益不值当。
