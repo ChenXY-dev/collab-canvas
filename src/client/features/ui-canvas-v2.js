@@ -42,7 +42,7 @@
     //    · 任何错误都要在界面上看得见（红条 + 重试），绝不只在 console 里咽掉
     // ══════════════════════════════════════════════════════════════════
 
-    var EXPECT_VIEW2_VERSION = 'v2-2026-11-28'
+    var EXPECT_VIEW2_VERSION = 'v2-2026-11-29'
     var UI2_API_BASE = '/api/canvas/ui/v2'
     var UI2_RENDERER_URL = '/api/canvas/ui/ui-canvas.js'
     var UI2_VIEW_URL = '/api/canvas/ui/ui-view2.js'

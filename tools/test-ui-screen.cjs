@@ -48,7 +48,7 @@ ok(r4 && r4.ok, '备注写回成功')
 // ── v2 视图/客户端仍按这个契约工作（源码级校验，防止以后悄悄改掉） ──
 const view2 = fs.readFileSync(path.join(WS, 'lib/ui/ui-view2.js'), 'utf8')
 ok(view2.indexOf('__ccvUi2') >= 0, 'v2 视图导出了 __ccvUi2 入口')
-ok(view2.indexOf('v2-2026-11-26') >= 0, 'v2 视图带版本常量（客户端按它校验）')
+ok(view2.indexOf('v2-2026-11-29') >= 0, 'v2 视图带版本常量（客户端按它校验）')
 const client2 = fs.readFileSync(path.join(WS, 'src/client/features/ui-canvas-v2.js'), 'utf8')
 ok(client2.indexOf('/api/canvas/ui/v2/') >= 0, 'v2 客户端走 /api/canvas/ui/v2/*')
 ok((client2.indexOf('文档') < 0) || client2.indexOf('没有「文档」这一层') >= 0, 'v2 客户端没有把「文档」当功能入口（注释说明除外）')

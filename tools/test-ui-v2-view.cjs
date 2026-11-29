@@ -491,7 +491,7 @@ function mkPage() {
   }
 }
 
-function mountView(withBar) {
+function mountView(withBar, custom) {
   var host = new El('div')
   host.clientWidth = 1200
   host.clientHeight = 900
@@ -502,8 +502,8 @@ function mountView(withBar) {
   }
   var view = V2.mount(host, {
     project: { name: '远程插件', size: [400, 900], platform: 'web' },
-    pages: mkPageList(),
-    page: mkPage(),
+    pages: (custom && custom.pages) || mkPageList(),
+    page: (custom && custom.page) || mkPage(),
     // 关键接缝（2026-11-28）：视图在表头最左侧留 .ccv2-projslot，建好后调它，
     //   客户端把自己的项目选择器 DOM 塞进去（这里用假节点证明调用与位置）
     renderProjectBar: withBar === false ? null : function (slotEl) {
@@ -540,6 +540,43 @@ function mountView(withBar) {
 function elOf(pathStr, frame) {
   return (frame || q('.ccv2-frame')).querySelector('[data-ui-path="' + pathStr + '"]')
 }
+
+// ── ⑬ 预览模式的夹具：一页里放齐「带 go 的按钮 / 开关 / 输入框 / 不可交互的徽标」
+//   第二页名字就叫「详情页」，按钮写 on:{click:'go:详情页'} —— 只有按页面 name
+//   找 pageId 才能跳对，锁死"拿名字直接当 id"这类错法。
+function mkPreviewPage() {
+  return {
+    id: 'p-a', name: '设置页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+    root: {
+      type: 'col', id: 'root', pad: 0, gap: 12, children: [
+        { type: 'text', id: 'ptitle', text: '账户设置', size: 22, weight: 700 },
+        { type: 'input', id: 'mail', label: '邮箱', value: 'alice@example.com' },
+        { type: 'switch', id: 'auto', label: '自动保存', on: false },
+        { type: 'badge', id: 'badge', text: 'NEW', pin: { left: 24, top: 360, w: 52, h: 20 } },
+        {
+          type: 'button', id: 'go', text: '去详情页', variant: 'primary',
+          on: { click: 'go:详情页' }, pin: { left: 24, top: 410, w: 160, h: 44 }
+        },
+        {
+          type: 'button', id: 'plain', text: '普通按钮', variant: 'ghost',
+          pin: { left: 24, top: 470, w: 160, h: 44 }
+        },
+        {
+          type: 'button', id: 'gone', text: '去不存在页', variant: 'ghost',
+          on: { click: 'go:不存在的页' }, pin: { left: 24, top: 530, w: 160, h: 44 }
+        },
+        { type: 'text', id: 'tip', text: '点上面按钮试试', pin: { left: 24, top: 590, w: 220, h: 24 } }
+      ]
+    }
+  }
+}
+function mkPreviewPages() {
+  return [
+    { id: 'p-a', name: '设置页', size: [400, 900], platform: 'web', paper: 'light' },
+    { id: 'p-b', name: '详情页', size: null, platform: null, paper: 'light' }
+  ]
+}
+
 function clickCanvas(ctx, pathStr, extra) {
   var el = elOf(pathStr, ctx.frame)
   if (!el) return null
@@ -571,9 +608,11 @@ function fireOn(el, type, extra) {
   return el
 }
 function txt(el) { return el && el.textContent ? el.textContent : '' }
+// 属性安全访问器：元素不存在时返回 null，断言失败也不会让整份测试崩掉
+function attrOf(el, name) { return el && el.getAttribute ? el.getAttribute(name) : null }
 
 // ══════════════════════════════════════════════════════════════════════
-// 四、10 组断言
+// 四、13 组断言
 // ══════════════════════════════════════════════════════════════════════
 var ctx = mountView()
 
@@ -974,6 +1013,133 @@ ok(/\.ccv2-zoom-ico\s*\{[^}]*display\s*:\s*inline/.test(cssAll), '<700px 显示�
 ok(!!plain.host.querySelector('.ccv2-zoom-ico') && !!plain.host.querySelector('.ccv2-zoom-label'),
   '缩放按钮里同时有「百分比文字」和「图标」两份（CSS 按宽度切换）')
 plain.view.destroy()
+
+// ── ⑬ 预览模式（2026-11-29 · 方案 A）：进运行态 → 跳页 / 切开关 / 打字 / Esc 退出
+G('⑬ 预览模式：点「▶ 预览」进运行态；按钮跳页、开关可切、输入可打字；Esc 退出、数据零改动')
+var pv = mountView(undefined, { pages: mkPreviewPages(), page: mkPreviewPage() })
+function vq(sel) { return pv.host.querySelector(sel) }
+function vqa(sel) { return pv.host.querySelectorAll(sel) }
+var previewBefore = JSON.stringify(pv.view.getPage())
+var patch0 = pv.calls.patch.length
+var replace0 = pv.calls.replace.length
+
+// 前置：编辑态能选中（进预览必须把选中清掉）
+clickCanvas(pv, 'root.ptitle')
+fireDoc('pointerup')
+eq(vqa('.ccv2-sel').length, 1, '（前置）编辑态点元素能选中')
+
+// ① 表头按钮 + 进入预览
+var prevBtn = vq('[data-ccv2-act="preview"]')
+ok(!!prevBtn && hasClass(prevBtn, 'ccv2-previewbtn'), '表头有「▶ 预览」按钮（.ccv2-previewbtn）')
+ok(/预览/.test(txt(prevBtn)), '编辑态按钮文案含「预览」')
+eq(attrOf(prevBtn, 'aria-pressed'), 'false', '编辑态 aria-pressed=false')
+var pvRight = vq('.ccv2-hright')
+var pvKids = pvRight ? pvRight.children : []
+ok(pvKids.indexOf(prevBtn) >= 0 && pvKids.indexOf(vq('.ccv2-zoomwrap')) > pvKids.indexOf(prevBtn),
+  '预览按钮在表头右侧组、缩放下拉左边（靠右且不挤缩放）')
+
+fireOn(prevBtn, 'click')
+eq(vq('.ccv2').getAttribute('data-preview'), '1', '点「▶ 预览」→ 根节点 data-preview=1（进入运行态）')
+ok(/退出预览/.test(txt(prevBtn)), '预览态按钮文案变「■ 退出预览」')
+eq(attrOf(prevBtn, 'aria-pressed'), 'true', '预览态 aria-pressed=true（样式高亮）')
+eq(vqa('.ccv2-sel').length, 0, '进入预览清空选中框')
+eq(vqa('.ccv2-h').length, 0, '预览态没有 8 向手柄')
+ok(!vq('.ccv2-size'), '预览态没有尺寸标注')
+var hintTxt = txt(vq('.ccv2-right'))
+ok(/预览中/.test(hintTxt), '右栏显示「预览中」提示（不是元素属性）')
+ok(/点按钮可跳转/.test(hintTxt) && /开关可切换/.test(hintTxt) &&
+  /输入框可打字/.test(hintTxt) && /Esc 退出/.test(hintTxt), '提示说清三种可交互 + Esc 退出')
+ok(!vq('.ccv2-fld[data-ccv2-fld="text"]'), '预览态右栏不再显示元素属性字段')
+ok(/\.ccv2-previewbtn/.test(cssAll) && /\[data-preview="1"\]/.test(cssAll),
+  '样式表里有预览按钮与预览态选择器（data-preview）')
+
+// ② 跳页：data-go="go:详情页" → onNavigate(详情页的 pageId p-b)
+var goBtn = vq('[data-go="go:详情页"]')
+ok(!!goBtn, '带 on:go 的按钮由渲染器输出 data-go="go:详情页"')
+fireOn(goBtn, 'click')
+eq(JSON.stringify(pv.calls.nav), JSON.stringify(['p-b']), '预览态点它 → onNavigate(详情页 pageId p-b)')
+eq(pv.calls.patch.length, patch0, '跳页不发 onPatch')
+ok(hasClass(vq('[data-ccv2-page="p-b"]'), 'is-active'), '左栏高亮跟着切到详情页')
+
+// ③ 开关：视觉状态翻转，且一律不发 onPatch
+var sw = vq('[data-ui-type="switch"]')
+ok(!!sw, '画布渲染出开关节点')
+eq(attrOf(sw, 'aria-checked'), 'false', '开关预览初始 aria-checked=false（on:false）')
+var patchSw = pv.calls.patch.length
+fireOn(sw, 'click')
+eq(attrOf(sw, 'aria-checked'), 'true', '点开关 → aria-checked 翻成 true（视觉状态切换）')
+eq(attrOf(sw, 'data-preview-on'), '1', '开关本地预览态 data-preview-on=1')
+eq(pv.calls.patch.length, patchSw, '切开关不发 onPatch（只改本地预览态）')
+fireOn(sw, 'click')
+eq(attrOf(sw, 'aria-checked'), 'false', '再点一下切回 false')
+
+// ④ 点不可交互元素：不产生选中
+var patchClick = pv.calls.patch.length
+clickCanvas(pv, 'root.tip')
+fireDoc('pointerup')
+eq(vqa('.ccv2-sel').length, 0, '预览态点画布元素 → 不产生选中框')
+ok(/预览中/.test(txt(vq('.ccv2-right'))), '右栏仍是预览提示（不是元素属性）')
+eq(pv.calls.patch.length, patchClick, '点元素不发 onPatch')
+
+// ⑤ 输入框：变成可编辑，打字只进本地预览态
+var inWrap = vq('[data-ui-type="input"]')
+var fld = inWrap && inWrap.children.length ? inWrap.children[inWrap.children.length - 1] : null
+eq(fld && fld.getAttribute('contenteditable'), 'true', '预览态输入框变成可编辑（contenteditable=true）')
+ok(!!fld && /alice@example\.com/.test(txt(fld)), '输入框显示节点原值')
+var patchIn = pv.calls.patch.length
+if (fld) {
+  fld.textContent = 'bob@example.com'
+  fld.fire('input', { target: fld })
+}
+eq(fld && fld.getAttribute('data-preview-value'), 'bob@example.com', '打字写进本地预览态（data-preview-value）')
+eq(pv.calls.patch.length, patchIn, '打字不发 onPatch（不写盘）')
+
+// 编辑快捷键在预览态失效
+var rootKids = pv.view.getPage().root.children.length
+fireDoc('keydown', { key: 'Delete', target: docEl.body })
+eq(pv.view.getPage().root.children.length, rootKids, '预览态按 Delete 不删除元素（编辑快捷键失效）')
+eq(pv.calls.patch.length, patchIn, '……也不发 onPatch')
+
+// 目标页找不到：不跳页 + log + 原地闪一下
+var navCount = pv.calls.nav.length
+var warns = []
+var oldWarn = console.warn
+console.warn = function (m) { warns.push(String(m)) }
+fireOn(vq('[data-go="go:不存在的页"]'), 'click')
+console.warn = oldWarn
+eq(pv.calls.nav.length, navCount, '目标页找不到 → 不跳页（onNavigate 不增加）')
+ok(/找不到目标页面/.test(warns.join(' ')), '目标页找不到时 log 一条说明（' + (warns[0] || '无') + '）')
+ok(hasClass(vq('[data-go="go:不存在的页"]'), 'ccv2-nogo'), '目标页找不到时原地闪一下（.ccv2-nogo）')
+
+// ⑥ Esc 退出：标记/文案/选中/本地预览态全部复原
+fireDoc('keydown', { key: 'Escape', target: docEl.body })
+eq(vq('.ccv2').getAttribute('data-preview'), null, 'Esc → data-preview 消失（回到编辑态）')
+ok(/预览/.test(txt(prevBtn)) && !/退出预览/.test(txt(prevBtn)), '按钮文案复原成「▶ 预览」')
+eq(attrOf(prevBtn, 'aria-pressed'), 'false', 'aria-pressed 回到 false')
+eq(vqa('.ccv2-sel').length, 0, '退出预览后选中清空')
+eq(attrOf(vq('[data-ui-type="switch"]'), 'aria-checked'), null, '退出后开关的预览 aria-checked 被重绘清掉')
+ok(!vq('[data-ui-type="input"] [contenteditable="true"]'), '退出后输入框不再是 contenteditable')
+var backWrap = vq('[data-ui-type="input"]')
+eq(backWrap && txt(backWrap.children[backWrap.children.length - 1]), 'alice@example.com',
+  '退出后输入框回到页面数据里的原值（bob… 丢弃）')
+ok(!/预览中/.test(txt(vq('.ccv2-right'))), '退出后右栏回到页面属性（不再显示预览提示）')
+
+// ⑦ 退出预览后页面数据零改动
+eq(JSON.stringify(pv.view.getPage()), previewBefore, '退出预览后 getPage() 深比较 = 进入前（页面数据零改动）')
+eq(pv.calls.patch.length, patch0, '整场预览没有任何 onPatch（零写请求）')
+eq(pv.calls.replace.length, replace0, '也没有 onReplace（页面 spec 没被替换）')
+
+// 退出后再点元素能正常选中（编辑态恢复）
+clickCanvas(pv, 'root.ptitle')
+fireDoc('pointerup')
+eq(vqa('.ccv2-sel').length, 1, '退出预览后再点元素能正常选中')
+
+// 再点按钮也能退出（不只 Esc）
+fireOn(prevBtn, 'click')
+eq(vq('.ccv2').getAttribute('data-preview'), '1', '再点「▶ 预览」又进预览')
+fireOn(prevBtn, 'click')
+eq(vq('.ccv2').getAttribute('data-preview'), null, '预览态再点「■ 退出预览」同样退出（不只 Esc）')
+pv.view.destroy()
 
 // ══════════════════════════════════════════════════════════════════════
 // 五、小工具：CSS 规则取背景色 / 亮度 / 对比度
