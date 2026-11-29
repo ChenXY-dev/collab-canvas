@@ -114,6 +114,24 @@ function lastReq(env, suffix) {
   const list = reqOf(env, suffix)
   return list.length ? list[list.length - 1] : null
 }
+// 交互面板数据源（全项目 spec）：只数 /v2/page/get
+function getReqs(env) {
+  return env.rec.requests.filter(function (r) {
+    return /\/api\/canvas\/ui\/v2\/page\/get$/.test(String(r.url).split('?')[0])
+  })
+}
+function specsKeys(mount) {
+  const ps = mount && mount.opts ? mount.opts.pageSpecs : null
+  if (!ps || typeof ps !== 'object' || Array.isArray(ps)) return null
+  return Object.keys(ps).sort()
+}
+// 抓 console.warn（失败降级只该留一条 warn）
+function captureWarn() {
+  const old = console.warn
+  const list = []
+  console.warn = function () { list.push(Array.prototype.map.call(arguments, String).join(' ')) }
+  return { list: list, restore: function () { console.warn = old } }
+}
 
 /* ── 假时钟（保存防抖 / 下载回收都走它）── */
 function makeClock() {
@@ -590,12 +608,21 @@ function makeEnv(opt) {
       const pj = body && body.project
       return jsonRes(200, { ok: true, project: pj, pages: (pagesByProject[pj] || []).slice() })
     }
-    // 整页读取（409 之后也走这里拉最新）
+    // 整页读取（409 之后也走这里拉最新；交互面板的「全项目 spec」也走它）
     if (/\/api\/canvas\/ui\/v2\/page\/get$/.test(u.split('?')[0]) && method === 'POST') {
       const id = body && body.id
-      const page = pagesData[id]
-      if (!page) return jsonRes(404, { ok: false, error: '页面不存在' })
-      return jsonRes(200, { ok: true, page: page, rev: revs[id] || 'r0' })
+      const respond = function () {
+        if (typeof opt.pageGetResponse === 'function') {
+          const r = opt.pageGetResponse(body)
+          if (r) return jsonRes(r.status || 200, r.json || {})
+        }
+        const page = pagesData[id]
+        if (!page) return jsonRes(404, { ok: false, error: '页面不存在' })
+        return jsonRes(200, { ok: true, page: page, rev: revs[id] || 'r0' })
+      }
+      // pageGetGate：把回包挂住（证明「先 mount、后台补 spec」确实没等）
+      const gate = (typeof opt.pageGetGate === 'function') ? opt.pageGetGate(body) : null
+      return gate ? Promise.resolve(gate).then(respond) : respond()
     }
     // 写盘：patch / replace
     if (/\/api\/canvas\/ui\/v2\/page\/(patch|replace)$/.test(u.split('?')[0]) && method === 'POST') {
@@ -1284,6 +1311,166 @@ async function main() {
     env.rt.cleanupAll()
     ok('cleanup 后项目栏 document 监听已摘掉', env.docListenerCount() === 0, '实际 ' + env.docListenerCount())
   } catch (e) { ok('用例 ⑫ 不抛错', false, e && e.stack) }
+
+  /* ── ⑬ 交互面板数据源：mount 时并行拉全项目 spec 并传 pageSpecs ─── */
+  section('⑬ 全项目整页 spec：mount 时并行请求所有页 + pageSpecs 传进视图（2 页都在）')
+  try {
+    const env = await bootInner({})
+    const m = env.lastMount()
+    ok('挂载了视图', !!m)
+    ok('mount 参数里有 pageSpecs（整页 spec 表，不是 page 的别名）',
+      !!(m && m.opts.pageSpecs && typeof m.opts.pageSpecs === 'object' && !Array.isArray(m.opts.pageSpecs)),
+      m && Object.prototype.toString.call(m.opts.pageSpecs))
+    eq(specsKeys(m), ['p-1', 'p-2'], 'pageSpecs 含当前项目两页（含当前挂载页 p-1）')
+    const ps = (m && m.opts && m.opts.pageSpecs) || {}
+    ok('pageSpecs[p-1] 是整页 spec（带 root + 名字）',
+      !!(ps['p-1'] && ps['p-1'].root && ps['p-1'].name === '首页'),
+      JSON.stringify(ps['p-1'] && { name: ps['p-1'].name, hasRoot: !!ps['p-1'].root }))
+    ok('pageSpecs[p-2] 是**别的页**的整页 spec（带 root，来自 /page/get）',
+      !!(ps['p-2'] && ps['p-2'].root))
+    const gets = getReqs(env)
+    eq(gets.map(function (r) { return r.body.id }).sort(), ['p-1', 'p-2'],
+      '两页各拉 1 次 /v2/page/get（当前页不重复拉）')
+    ok('整页 spec 请求都带当前项目 pj-a',
+      gets.every(function (r) { return r.body.project === 'pj-a' }))
+    // 已缓存的直接用：改名 p-2 → 切到 p-2 重挂，p-1 不该再拉一次
+    m.opts.callbacks.onRenamePage('p-2', '设置改')
+    await settle(env, 24)
+    const m2 = env.lastMount()
+    eq(specsKeys(m2), ['p-1', 'p-2'], '重挂后的 pageSpecs 仍是全项目两页')
+    eq(getReqs(env).filter(function (r) { return r.body.id === 'p-1' }).length, 1,
+      'p-1 只被拉过 1 次（第二次 mount 用的是缓存）')
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑬ 不抛错', false, e && e.stack) }
+
+  /* ── ⑭ 失败降级：1 页拉不到 → 仍 mount、少列 1 页、一条 warn ────── */
+  section('⑭ 失败降级：3 页里 1 页 spec 拉不到 → 不阻塞、pageSpecs 2 页、console.warn 一条')
+  try {
+    const cap = captureWarn()
+    let env = null
+    try {
+      env = await bootInner({
+        pagesByProject: {
+          'pj-a': [
+            { id: 'p-1', name: '首页', size: null, platform: null, paper: 'light', rev: 'r1' },
+            { id: 'p-2', name: '设置', size: null, platform: null, paper: 'light', rev: 'r2' },
+            { id: 'p-3', name: '坏页', size: null, platform: null, paper: 'light', rev: 'r3' },
+          ],
+        },
+        pagesData: {
+          'p-1': pageOf('p-1', '首页', '一'),
+          'p-2': pageOf('p-2', '设置', '二'),
+          'p-3': pageOf('p-3', '坏页', '三'),
+        },
+        pageGetResponse: function (b) {
+          if (b && b.id === 'p-3') return { status: 500, json: { ok: false, error: '宿主炸了' } }
+          return null
+        },
+      })
+    } finally { cap.restore() }
+    const m = env.lastMount()
+    ok('有页拉不到也照常挂载（不阻塞首屏）', !!m)
+    eq(specsKeys(m), ['p-1', 'p-2'], 'pageSpecs 只有拉到的 2 页（不含拉不到的 p-3）')
+    ok('界面没有弹红条（失败只降级，不当作操作错误）',
+      !byAttr(env.tree, 'data-ccv-v2-error'), allText(env.tree).slice(0, 160))
+    eq(cap.list.length, 1, '只记一条 console.warn（不刷屏）')
+    ok('warn 里点名了拉不到的那页（p-3）', cap.list[0] && cap.list[0].indexOf('p-3') >= 0, cap.list[0])
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑭ 不抛错', false, e && e.stack) }
+
+  /* ── ⑮ patch 成功 → 缓存更新；下次 mount 的 pageSpecs 是新 spec ─── */
+  section('⑮ patch 写盘成功 → 整页缓存更新（下次 mount 的 pageSpecs 带新内容，不重拉）')
+  try {
+    const env = await bootInner({})
+    const cb = env.lastMount().opts.callbacks
+    cb.onPatch([{ path: 'root.children[0].text', value: '缓存里的新值' }])
+    await env.clock.tick(400)
+    await tick(10)
+    ok('patch 已写盘', env.rec.patches.length === 1, '实际 ' + env.rec.patches.length)
+    // 改名 p-2 → 选中 p-2 → remount：p-1 不会再拉，pageSpecs 只能来自缓存
+    cb.onRenamePage('p-2', '设置改')
+    await settle(env, 24)
+    const m2 = env.lastMount()
+    eq(m2 && m2.opts.page.id, 'p-2', 'remount 后当前页是 p-2')
+    ok('pageSpecs[p-1] 已是 patch 后的新内容（缓存被更新）',
+      !!(m2 && m2.opts.pageSpecs && m2.opts.pageSpecs['p-1'] &&
+        m2.opts.pageSpecs['p-1'].root.children[0].text === '缓存里的新值'),
+      m2 && JSON.stringify(m2.opts.pageSpecs && m2.opts.pageSpecs['p-1'] && m2.opts.pageSpecs['p-1'].root))
+    eq(getReqs(env).filter(function (r) { return r.body.id === 'p-1' }).length, 1,
+      'p-1 没有被重新拉取（证明是内存缓存里的新值）')
+    eq(specsKeys(m2), ['p-1', 'p-2'], 'pageSpecs 仍是全项目两页')
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑮ 不抛错', false, e && e.stack) }
+
+  /* ── ⑯ 切项目：只加载新项目的页；切回用缓存（不串项目）────────── */
+  section('⑯ 切项目：只加载新项目的整页 spec（不串项目）；切回 pj-a 复用缓存')
+  try {
+    const env = await bootInner({})
+    const mA = env.lastMount()
+    eq(specsKeys(mA), ['p-1', 'p-2'], 'pj-a 的 pageSpecs = 两页')
+    const sel = env.projSel().el
+    const beforeSwitch = getReqs(env).length
+    sel.value = 'pj-b'
+    sel.fire('change', { target: sel })
+    await settle(env, 24)
+    const mB = env.lastMount()
+    ok('切到 pj-b 后重新挂载', !!mB && mB.opts.project.name === 'pj-b', mB && mB.opts.project.name)
+    eq(specsKeys(mB), ['p-3'], 'pj-b 的 pageSpecs 只有 p-3（没有 pj-a 的页）')
+    const switched = getReqs(env).slice(beforeSwitch)
+    eq(switched.map(function (r) { return r.body.id }), ['p-3'],
+      '切项目后只为 pj-b 的页发 page/get（不拉 pj-a 的页）')
+    ok('切项目后的整页请求都带 project=pj-b',
+      switched.every(function (r) { return r.body.project === 'pj-b' }))
+    const beforeBack = getReqs(env).length
+    const selB = env.projSel().el
+    selB.value = 'pj-a'
+    selB.fire('change', { target: selB })
+    await settle(env, 24)
+    const mA2 = env.lastMount()
+    eq(specsKeys(mA2), ['p-1', 'p-2'], '切回 pj-a 的 pageSpecs 两页齐全')
+    eq(getReqs(env).slice(beforeBack).map(function (r) { return r.body.id }), ['p-1'],
+      '切回 pj-a 只拉当前页 p-1（p-2 用缓存）')
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑯ 不抛错', false, e && e.stack) }
+
+  /* ── ⑰ 大项目 60 页：先 mount 不阻塞首屏；后台补齐 ─────────────── */
+  section('⑰ 大项目 60 页：先 mount（不等 spec）；后台补齐后下一次 mount 带全 60 页')
+  try {
+    const metas = []
+    const data = {}
+    for (let i = 1; i <= 60; i++) {
+      const id = 'big-' + i
+      metas.push({ id: id, name: '页' + i, size: null, platform: null, paper: 'light', rev: 'r' + i })
+      data[id] = pageOf(id, '页' + i, '内容' + i)
+    }
+    let release = null
+    const gate = new Promise(function (r) { release = r })
+    const env = await bootInner({
+      projects: [{ id: 'pj-big', name: 'big', size: [400, 900], platform: 'web', pages: 60, updatedAt: 't' }],
+      pagesByProject: { big: metas },
+      pagesData: data,
+      pageGetGate: function (b) { return (b && b.id === 'big-1') ? null : gate },
+    })
+    const m = env.lastMount()
+    ok('60 页也先 mount 了（没等后台 spec 全回来）', !!m)
+    eq(specsKeys(m), ['big-1'], 'mount 时 pageSpecs 只有已加载的当前页')
+    const fired = getReqs(env)
+    eq(fired.length, 60, '后台把 60 页的 /page/get 全发出去了（≤200 不分片）')
+    ok('请求覆盖整个项目（首尾都有）',
+      fired.some(function (r) { return r.body.id === 'big-1' }) &&
+      fired.some(function (r) { return r.body.id === 'big-60' }))
+    release()
+    await settle(env, 40)
+    ok('后台补齐后界面没报错', !byAttr(env.tree, 'data-ccv-v2-error'))
+    env.lastMount().opts.callbacks.onRenamePage('big-1', '首页改')
+    await settle(env, 40)
+    const m2 = env.lastMount()
+    eq(m2 && m2.opts.pageSpecs ? Object.keys(m2.opts.pageSpecs).length : null, 60,
+      '后台补齐后下一次 mount 的 pageSpecs = 60 页')
+    ok('补进来的页有完整 root',
+      !!(m2 && m2.opts.pageSpecs && m2.opts.pageSpecs['big-60'] && m2.opts.pageSpecs['big-60'].root))
+    env.rt.cleanupAll()
+  } catch (e) { ok('用例 ⑰ 不抛错', false, e && e.stack) }
 
   console.log('\n' + '─'.repeat(36))
   console.log('  UI 话布 v2 客户端：' + pass + ' 通过 / ' + fail + ' 失败')
