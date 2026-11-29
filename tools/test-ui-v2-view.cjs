@@ -500,7 +500,7 @@ function mountView(withBar, custom) {
     patch: [], replace: [], nav: [], create: [], rename: [], del: [],
     reorder: [], export: [], dirty: [], dup: [], menu: [], projSlot: []
   }
-  var view = V2.mount(host, {
+  var mountOpts = {
     project: { name: '远程插件', size: [400, 900], platform: 'web' },
     pages: (custom && custom.pages) || mkPageList(),
     page: (custom && custom.page) || mkPage(),
@@ -526,7 +526,16 @@ function mountView(withBar, custom) {
       onDirtyChange: function (b) { calls.dirty.push(b) },
       onDuplicatePage: function (id) { calls.dup.push(id) }
     }
-  })
+  }
+  // 允许用例额外传 opts（交互面板要扫别的页面的 spec，走可选 pageSpecs）
+  if (custom && custom.opts && typeof custom.opts === 'object') {
+    for (var extraKey in custom.opts) {
+      if (Object.prototype.hasOwnProperty.call(custom.opts, extraKey)) {
+        mountOpts[extraKey] = custom.opts[extraKey]
+      }
+    }
+  }
+  var view = V2.mount(host, mountOpts)
   return {
     host: host,
     view: view,
@@ -1140,6 +1149,325 @@ eq(vq('.ccv2').getAttribute('data-preview'), '1', '再点「▶ 预览」又进�
 fireOn(prevBtn, 'click')
 eq(vq('.ccv2').getAttribute('data-preview'), null, '预览态再点「■ 退出预览」同样退出（不只 Esc）')
 pv.view.destroy()
+
+// ── ⑭ 动作扩展（B 档）+ 交互面板（2026-11-30）────────────────────────
+//   动作语义：go:页面名 / back: / toggle:目标 / show:目标 / hide:目标
+//   目标 = 元素 id（c1）或相对路径（root.children[1]）；动作解析容忍首尾空格
+//   显隐只活在预览态（data-preview-hidden），退出预览全部还原，spec 一个字都不改
+function mkActionPage() {
+  function btn(id, text, act, top) {
+    return {
+      type: 'button', id: id, text: text, variant: 'ghost', on: { click: act },
+      pin: { left: 24, top: top, w: 160, h: 40 }
+    }
+  }
+  return {
+    id: 'p-a', name: '设置页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+    root: {
+      type: 'col', id: 'root', pad: 0, gap: 12, children: [
+        { type: 'text', id: 'ptitle', text: '账户设置', size: 22, weight: 700 },
+        {
+          type: 'card', id: 'c1', pin: { left: 24, top: 60, w: 180, h: 72 }, children: [
+            { type: 'text', id: 'ct', text: '会员卡片', size: 14 }
+          ]
+        },
+        { type: 'switch', id: 'auto', label: '自动保存', on: false },
+        { type: 'input', id: 'mail', label: '邮箱', value: 'alice@example.com' },
+        btn('go', '去详情页', '  go:详情页  ', 260),
+        btn('hid', '隐藏卡片', 'hide:c1', 320),
+        btn('shw', '显示卡片', 'show:c1', 380),
+        btn('tgl', '切换卡片', 'toggle:root.children[1]', 440),
+        btn('bak', '返回上一页', 'back:', 500),
+        btn('bad', '坏动作', 'jump:某处', 560)
+      ]
+    }
+  }
+}
+function mkActionDetailPage() {
+  return {
+    id: 'p-b', name: '详情页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+    root: {
+      type: 'col', id: 'root', pad: 0, gap: 12, children: [
+        { type: 'text', id: 'dtitle', text: '详情', size: 22, weight: 700 },
+        {
+          type: 'button', id: 'dbak', text: '返回设置页', on: { click: 'back:' },
+          pin: { left: 24, top: 120, w: 160, h: 44 }
+        }
+      ]
+    }
+  }
+}
+
+G('⑭ 动作扩展 back/toggle/show/hide：动作语义 + 预览态显隐 + 数据零改动')
+var ac = mountView(undefined, {
+  pages: mkPreviewPages(),
+  page: mkActionPage(),
+  opts: { pageSpecs: { 'p-b': mkActionDetailPage() } }
+})
+function acc(pathStr) { return elOf(pathStr, ac.frame) }
+var acPrevBtn = ac.host.querySelector('[data-ccv2-act="preview"]')
+var acBefore = JSON.stringify(ac.view.getPage())
+var acPatch0 = ac.calls.patch.length
+var acReplace0 = ac.calls.replace.length
+fireOn(acPrevBtn, 'click')
+eq(ac.host.querySelector('.ccv2').getAttribute('data-preview'), '1', '（前置）动作夹具进入预览态')
+
+// ① go: 容忍首尾空格；back: 回上一页（连按两次回到最初；栈空不动）
+ac.calls.nav.length = 0
+fireOn(acc('root.go'), 'click')
+eq(JSON.stringify(ac.calls.nav), JSON.stringify(['p-b']), 'go: 带首尾空格照样解析 → onNavigate(详情页 p-b)')
+fireOn(acc('root.bak'), 'click')
+eq(JSON.stringify(ac.calls.nav), JSON.stringify(['p-b', 'p-a']), 'back: 回到预览历史里的上一页（设置页 p-a）')
+fireOn(acc('root.bak'), 'click')
+eq(ac.calls.nav.length, 2, '栈空时再按 back: 不动（不产生假跳转）')
+ok(hasClass(acc('root.bak'), 'ccv2-nogo'), '……原地闪一下当轻微提示（复用 .ccv2-nogo）')
+
+// ② toggle:<路径> 翻转显隐，再点翻回来
+eq(attrOf(acc('root.c1'), 'data-preview-hidden'), null, '（前置）卡片初始可见（没有 data-preview-hidden）')
+fireOn(acc('root.tgl'), 'click')
+eq(attrOf(acc('root.c1'), 'data-preview-hidden'), '1', 'toggle:<相对路径> → 目标卡片 data-preview-hidden=1')
+fireOn(acc('root.tgl'), 'click')
+eq(attrOf(acc('root.c1'), 'data-preview-hidden'), null, '再点一次翻转回来（显隐切换而不是单向隐藏）')
+
+// ③ hide:<id> / show:<id> 强制隐藏 / 显示
+fireOn(acc('root.hid'), 'click')
+eq(attrOf(acc('root.c1'), 'data-preview-hidden'), '1', 'hide:<元素 id> 强制隐藏目标')
+fireOn(acc('root.shw'), 'click')
+eq(attrOf(acc('root.c1'), 'data-preview-hidden'), null, 'show:<元素 id> 强制显示目标')
+
+// ④ 显隐记在本地预览态：重绘后仍挂着（不写回 spec）
+fireOn(acc('root.hid'), 'click')
+ac.view.refresh(ac.view.getPage())
+eq(attrOf(acc('root.c1'), 'data-preview-hidden'), '1', '预览态重绘（refresh）后本地隐藏仍挂着（只活在预览态里）')
+
+// ⑤ 开关 / 输入 / 显隐都不写 spec
+var swA = ac.frame.querySelector('[data-ui-type="switch"]')
+fireOn(swA, 'click')
+eq(attrOf(swA, 'data-preview-on'), '1', '开关依旧只改本地预览态（data-preview-on=1）')
+
+// ⑥ 未知动作：console.warn + 闪一下 + 不跳页
+var acNavN = ac.calls.nav.length
+var acWarns = []
+var acOldWarn = console.warn
+console.warn = function (m) { acWarns.push(String(m)) }
+fireOn(acc('root.bad'), 'click')
+console.warn = acOldWarn
+eq(ac.calls.nav.length, acNavN, '未知动作：不跳页（onNavigate 不增加）')
+ok(/无法识别/.test(acWarns.join(' ')), '未知动作：console.warn 说明「无法识别」（' + (acWarns[0] || '无') + '）')
+ok(hasClass(acc('root.bad'), 'ccv2-nogo'), '未知动作：原地闪一下（复用 .ccv2-nogo）')
+
+// ⑦ 退出预览：所有 data-preview-hidden 消失、元素恢复可见
+fireOn(acc('root.hid'), 'click')
+ok(!!ac.frame.querySelector('[data-preview-hidden="1"]'), '（前置）预览态里确有隐藏标记')
+fireDoc('keydown', { key: 'Escape', target: docEl.body })
+eq(ac.frame.querySelectorAll('[data-preview-hidden="1"]').length, 0, 'Esc 退出预览 → 所有 data-preview-hidden 消失')
+ok(!!acc('root.c1'), '退出后卡片按页面数据重绘出来（元素恢复可见）')
+eq(ac.host.querySelector('.ccv2').getAttribute('data-preview'), null, '……并且确实退出了预览态')
+
+// ⑧ 整场动作（跳转/返回/显隐/开关）后页面数据零改动
+eq(JSON.stringify(ac.view.getPage()), acBefore, '整场预览后 getPage() 深比较 = 进入前（页面数据零改动）')
+eq(ac.calls.patch.length, acPatch0, '……onPatch 增量为 0（没有写请求）')
+eq(ac.calls.replace.length, acReplace0, '……onReplace 增量为 0（spec 没被替换）')
+
+// ⑨ 预览态点面板行 = 直接执行该行动作（不必先在画布上找到那个按钮）
+fireOn(acPrevBtn, 'click')   // 再进预览
+fireOn(ac.host.querySelector('[data-ccv2-act="actions"]'), 'click')
+var acRows = ac.host.querySelectorAll('.ccv2-actrow')
+var acGoRow = null
+for (var gi = 0; gi < acRows.length; gi++) {
+  if (acRows[gi].getAttribute('data-act-path') === 'root.children[4]') { acGoRow = acRows[gi]; break }
+}
+ok(!!acGoRow, '（前置）面板里能找到「去详情页」那一条')
+var acNavBeforeRow = ac.calls.nav.length
+if (acGoRow) fireOn(acGoRow, 'click')
+eq(ac.calls.nav.length, acNavBeforeRow + 1, '预览态点面板行 → 直接执行该动作（go: 跳页）')
+eq(ac.calls.patch.length, acPatch0, '……仍然不发 onPatch（预览态点行也是本地运行）')
+fireDoc('keydown', { key: 'Escape', target: docEl.body })
+ac.view.destroy()
+
+// ── ⑭·补 交互面板：2 个页面 4 条动作 / 点行定位 / 互斥 / 空态 ──────────
+G('⑭·补 交互面板：列出全部动作、点一行去定位、与其它浮层互斥')
+function mkPanelPageA() {
+  return {
+    id: 'p-a', name: '设置页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+    root: {
+      type: 'col', id: 'root', pad: 0, gap: 12, children: [
+        { type: 'text', id: 'atitle', text: '设置', size: 22, weight: 700 },
+        {
+          type: 'card', id: 'c1', pin: { left: 24, top: 80, w: 160, h: 70 }, children: [
+            { type: 'text', id: 'ct', text: '卡片' }
+          ]
+        },
+        { type: 'button', id: 'go', text: '去详情页', on: { click: 'go:详情页' }, pin: { left: 24, top: 200, w: 160, h: 44 } },
+        { type: 'button', id: 'hideBtn', text: '隐藏卡片', on: { click: 'hide:c1' }, pin: { left: 24, top: 260, w: 160, h: 44 } }
+      ]
+    }
+  }
+}
+function mkPanelPageB() {
+  return {
+    id: 'p-b', name: '详情页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+    root: {
+      type: 'col', id: 'root', pad: 0, gap: 12, children: [
+        { type: 'text', id: 'btitle', text: '详情', size: 22, weight: 700 },
+        { type: 'button', id: 'backBtn', text: '返回设置页', on: { click: 'back:' }, pin: { left: 24, top: 120, w: 160, h: 44 } },
+        { type: 'button', id: 'tgBtn', text: '切换卡片', on: { click: 'toggle:card2' }, pin: { left: 24, top: 180, w: 160, h: 44 } }
+      ]
+    }
+  }
+}
+var ap = mountView(undefined, {
+  pages: mkPreviewPages(),
+  page: mkPanelPageA(),
+  opts: { pageSpecs: { 'p-b': mkPanelPageB() } }
+})
+function apq(sel) { return ap.host.querySelector(sel) }
+function apqa(sel) { return ap.host.querySelectorAll(sel) }
+// 面板还没实现时也要能跑完（先红阶段要看到后面每一条，不崩在 null 上）
+function apPanel() { return apq('.ccv2-actpanel') || new El('div') }
+var apActBtn = apq('[data-ccv2-act="actions"]')
+ok(!!apActBtn && /交互/.test(txt(apActBtn)), '表头有「交互」按钮（图标 + 文字「交互」）')
+eq(attrOf(apActBtn, 'aria-pressed'), 'false', '编辑态「交互」aria-pressed=false')
+var apRight = apq('.ccv2-hright')
+var apRightKids = apRight ? apRight.children : []
+var apActWrap = apActBtn ? apActBtn.parentNode : null
+ok(apRightKids.indexOf(apActWrap) >= 0 &&
+  apRightKids.indexOf(apq('[data-ccv2-act="preview"]')) > apRightKids.indexOf(apActWrap),
+  '「交互」按钮排在预览按钮左边')
+ok(!!apq('.ccv2-actpanel[hidden]'), '交互面板默认收起（hidden，不占位置）')
+ok(/\.ccv2-actpanel\s*\{[^}]*width\s*:\s*360px/.test(cssAll) &&
+  /\.ccv2-actpanel\s*\{[^}]*max-height\s*:\s*420px/.test(cssAll) &&
+  /\.ccv2-actpanel\s*\{[^}]*overflow\s*:\s*auto/.test(cssAll),
+  '面板样式：宽 360px / 最大高 420px / 可滚动')
+fireOn(apActBtn, 'click')
+ok(!apPanel().hasAttribute('hidden'), '点「交互」展开面板')
+eq(attrOf(apActBtn, 'aria-pressed'), 'true', '……按钮 aria-pressed=true（看得出开着）')
+eq(apqa('.ccv2-actpanel .ccv2-actrow').length, 4,
+  '面板列出 2 个页面共 4 条动作（实际 ' + apqa('.ccv2-actpanel .ccv2-actrow').length + ' 条）')
+var apRows = apqa('.ccv2-actpanel .ccv2-actrow')
+var apTexts = []
+for (var ri = 0; ri < apRows.length; ri++) apTexts.push(txt(apRows[ri]))
+ok(/设置页/.test(apTexts[0]) && /去详情页/.test(apTexts[0]) && /（按钮）/.test(apTexts[0]) &&
+  /跳到「详情页」/.test(apTexts[0]), '第 1 行：源页面 · 控件名（类型）→ 跳到「X」（' + apTexts[0] + '）')
+ok(/设置页/.test(apTexts[1]) && /隐藏卡片/.test(apTexts[1]) && /隐藏「c1」/.test(apTexts[1]),
+  '第 2 行：隐藏「目标」（' + apTexts[1] + '）')
+ok(/详情页/.test(apTexts[2]) && /返回设置页/.test(apTexts[2]) && /返回/.test(apTexts[2]),
+  '第 3 行：另一页的动作也在表里、动作说明是「返回」（' + apTexts[2] + '）')
+ok(/切换「card2」/.test(apTexts[3]), '第 4 行：切换「目标」（' + apTexts[3] + '）')
+eq(ap.calls.menu[ap.calls.menu.length - 1], 'actions', '开面板时通知客户端收起它自己的 ⋯ 菜单（onMenuOpen=actions）')
+
+// 再点收起 / 与导出菜单互斥 / 点别处 / Esc（预览态优先关面板）
+fireOn(apActBtn, 'click')
+ok(apPanel().hasAttribute('hidden'), '再点「交互」收起面板')
+fireOn(apq('[data-ccv2-act="export"]'), 'click')
+ok(!apq('.ccv2-menu[data-ccv2-menu="export"]').hasAttribute('hidden'), '（前置）导出菜单已展开')
+fireOn(apActBtn, 'click')
+ok(apq('.ccv2-menu[data-ccv2-menu="export"]').hasAttribute('hidden'), '开交互面板 → 导出菜单收起（两个浮层互斥）')
+ok(!apPanel().hasAttribute('hidden'), '……交互面板保持展开')
+fireOn(apq('.ccv2-stage'), 'click')
+ok(apPanel().hasAttribute('hidden'), '点别处 → 面板收起')
+fireOn(apq('[data-ccv2-act="preview"]'), 'click')
+fireOn(apActBtn, 'click')
+ok(!apPanel().hasAttribute('hidden'), '（前置）预览态里面板开着')
+fireDoc('keydown', { key: 'Escape', target: docEl.body })
+ok(apPanel().hasAttribute('hidden'), '预览态按 Esc：先收起面板')
+eq(apq('.ccv2').getAttribute('data-preview'), '1', '……预览态没被一起退出（Esc 一次只吃一层）')
+fireDoc('keydown', { key: 'Escape', target: docEl.body })
+eq(apq('.ccv2').getAttribute('data-preview'), null, '再按一次 Esc 才退出预览')
+
+// 面板行点击（编辑态）→ 切页 + 元素高亮（页数据回来后落到那条路径上）
+fireOn(apActBtn, 'click')
+ok(!apPanel().hasAttribute('hidden'), '（前置）重新打开面板')
+var apRows2 = apqa('.ccv2-actrow')
+var rowB = null
+for (var rj = 0; rj < apRows2.length; rj++) {
+  if (apRows2[rj].getAttribute('data-act-page') === 'p-b') { rowB = apRows2[rj]; break }
+}
+ok(!!rowB, '（前置）面板里能找到「详情页」的动作行')
+var pendingPath = rowB ? rowB.getAttribute('data-act-path') : ''
+ap.calls.nav.length = 0
+if (rowB) fireOn(rowB, 'click')
+eq(JSON.stringify(ap.calls.nav), JSON.stringify(['p-b']), '编辑态点面板行 → onNavigate(详情页 p-b)（切到该页）')
+ok(apPanel().hasAttribute('hidden'), '……点完顺手收起面板（不挡着看画布）')
+ap.view.refresh(mkPanelPageB())
+var onRow = apq('.ccv2-lrow.is-on')
+eq(attrOf(onRow, 'data-ccv2-path'), pendingPath, '页数据回来后选中该元素（图层树高亮 = ' + pendingPath + '）')
+ok(!!apq('.ccv2-sel'), '画布上出现该元素的选中框')
+ap.view.destroy()
+
+// 预览态点「别页的显隐行」：先切到该页，页数据回来（refresh）后再执行该动作
+function mkCrossPageA() {
+  return {
+    id: 'p-a', name: '设置页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+    root: {
+      type: 'col', id: 'root', pad: 0, gap: 12, children: [
+        { type: 'text', id: 'cta', text: '设置', size: 22, weight: 700 },
+        { type: 'button', id: 'toB', text: '去详情页', on: { click: 'go:详情页' }, pin: { left: 24, top: 120, w: 160, h: 44 } }
+      ]
+    }
+  }
+}
+function mkCrossPageB() {
+  return {
+    id: 'p-b', name: '详情页', size: [400, 900], platform: 'web', paper: 'light', notes: [],
+    root: {
+      type: 'col', id: 'root', pad: 0, gap: 12, children: [
+        { type: 'text', id: 'ctb', text: '详情', size: 22, weight: 700 },
+        {
+          type: 'card', id: 'bd', pin: { left: 24, top: 80, w: 160, h: 60 }, children: [
+            { type: 'text', id: 'bdt', text: 'B 卡片' }
+          ]
+        },
+        { type: 'button', id: 'tgb', text: '切换本页卡片', on: { click: 'toggle:root.children[1]' }, pin: { left: 24, top: 170, w: 160, h: 44 } }
+      ]
+    }
+  }
+}
+var cx = mountView(undefined, {
+  pages: mkPreviewPages(),
+  page: mkCrossPageA(),
+  opts: { pageSpecs: { 'p-b': mkCrossPageB() } }
+})
+fireOn(cx.host.querySelector('[data-ccv2-act="preview"]'), 'click')
+fireOn(cx.host.querySelector('[data-ccv2-act="actions"]'), 'click')
+var cxRow = null
+var cxRows = cx.host.querySelectorAll('.ccv2-actrow')
+for (var ci = 0; ci < cxRows.length; ci++) {
+  if (cxRows[ci].getAttribute('data-act-page') === 'p-b' &&
+    cxRows[ci].getAttribute('data-act-path') === 'root.children[2]') { cxRow = cxRows[ci]; break }
+}
+ok(!!cxRow, '（前置）预览态面板里能找到详情页「切换本页卡片」那一行')
+cx.calls.nav.length = 0
+if (cxRow) fireOn(cxRow, 'click')
+eq(JSON.stringify(cx.calls.nav), JSON.stringify(['p-b']), '预览态点别页的显隐行 → 先切到该页（onNavigate p-b）')
+cx.view.refresh(mkCrossPageB())
+eq(attrOf(elOf('root.bd', cx.frame), 'data-preview-hidden'), '1',
+  '页数据回来后执行该行动作：B 页卡片被隐藏（仍是本地预览态）')
+eq(cx.calls.patch.length, 0, '……依旧不发 onPatch（预览态行点击不写数据）')
+fireDoc('keydown', { key: 'Escape', target: docEl.body })
+eq(cx.frame.querySelectorAll('[data-preview-hidden="1"]').length, 0, '……Esc 退出预览后本地隐藏全部清掉')
+cx.view.destroy()
+
+// 空态：项目一条动作都没有
+var em = mountView()
+fireOn(em.host.querySelector('[data-ccv2-act="actions"]'), 'click')
+eq(em.host.querySelectorAll('.ccv2-actrow').length, 0, '没配动作的项目：面板 0 条（不编造行）')
+var emEmpty = em.host.querySelector('[data-ccv2-actempty]')
+ok(!!emEmpty && /这个项目还没有配置交互/.test(txt(emEmpty)) && /右栏「交互」/.test(txt(emEmpty)),
+  '空态文案说清下一步（' + txt(emEmpty) + '）')
+em.view.destroy()
+
+// 右栏「交互」提示：button / switch / input 才有
+var hintV = mountView()
+clickCanvas(hintV, 'root.b1')
+fireDoc('pointerup')
+var onHint = hintV.host.querySelector('[data-ccv2-onhint]')
+ok(!!onHint && /可用：go:页面名 \/ back: \/ toggle:元素id \/ show:元素id \/ hide:元素id/.test(txt(onHint)),
+  '选中按钮时右栏「交互」组给出可用动作提示（' + (onHint ? txt(onHint) : '无') + '）')
+clickCanvas(hintV, 'root.title')
+fireDoc('pointerup')
+ok(!hintV.host.querySelector('[data-ccv2-onhint]'), '选中纯文字元素时不显示这条提示（它没有 on 字段）')
+hintV.view.destroy()
 
 // ══════════════════════════════════════════════════════════════════════
 // 五、小工具：CSS 规则取背景色 / 亮度 / 对比度

@@ -815,8 +815,8 @@ async function main() {
         const b = env.rec.requests.findIndex(function (r) { return r.url.indexOf('/api/canvas/ui/ui-view2.js') === 0 })
         return a >= 0 && b > a
       })())
-    ok('v2 视图模块请求带了期望版本参数 v=v2-2026-11-29',
-      !!env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 && r.url.indexOf('v=v2-2026-11-29') >= 0 }))
+    ok('v2 视图模块请求带了期望版本参数 v=v2-2026-11-30',
+      !!env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 && r.url.indexOf('v=v2-2026-11-30') >= 0 }))
 
     ok('挂载了视图', !!m && m.el === env.hostEl)
     ok('mount 传 project.name = pj-a', m && m.opts.project && m.opts.project.name === 'pj-a')
@@ -1094,7 +1094,7 @@ async function main() {
     global.window = env.win
     env.render()
     await settle(env, 24)
-    ok('版本不符时界面显示可读错误', hasText(env.tree, 'v2 视图版本不符') && hasText(env.tree, 'v2-2026-11-29'),
+    ok('版本不符时界面显示可读错误', hasText(env.tree, 'v2 视图版本不符') && hasText(env.tree, 'v2-2026-11-30'),
       allText(env.tree).slice(0, 240))
     ok('版本不符不会去拉项目数据（停在错误态）', reqOf(env, '/v2/projects').length === 0)
     env.rt.cleanupAll()
