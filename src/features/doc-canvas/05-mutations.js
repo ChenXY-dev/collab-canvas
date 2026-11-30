@@ -387,6 +387,7 @@ async function importCanvasFromPath(rawPath) {
 //   · docsDir 内的文件 → 移到 canvas-docs/.trash/<YYYYMMDD-HHmmss>/<原相对路径>，**不硬删**
 //   · docsDir 外的文件（外部导入，比如 剑三桌宠 那篇）→ **只注销登记，绝不删原文件**
 //   · 注销要一起做干净：canvases / **所有** .sessions/*.json 的 ids / activeId / persistMeta
+//   · 注销前先记下它所属的会话组（manifest.sess / 墓碑.sess）→ 恢复时插回原分组
 //   · 幂等：再删同一个 id → 404（已经不存在）
 //
 // ⚠️ 两处容易写错、这里刻意写死：
@@ -467,6 +468,57 @@ function detachFromAllSessions(id) {
   }
   return { groups: groups, nextActive: nextActive }
 }
+// 会话键合法性：从 manifest / 墓碑里读回来的 sess 可能是手改过的 →
+// **绝不能**拼进文件路径。与 09-http.js 的 sessSafe 输出口径一致
+// （sessSafe 只留 \w / 中文 / 连字符，最长 80）。
+function sessKeyIsSafe(key) {
+  return typeof key === 'string' && /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,80}$/.test(key)
+}
+// 扫描 .sessions/*.json：哪些会话的 ids 里**确实含**这篇文档。
+// 删除时把它记进 manifest.sess / 墓碑.sess，恢复时据此放回原分组
+// （2026-11-30 主人：「从回收站恢复后，文档掉进了『未归属』组 —— 应该回到它原来所属的会话组」）。
+// ⚠️ 只读、不写盘；必须在 detachFromAllSessions **之前**调用（摘完就查不到归属了）。
+// ⚠️ 只认 ids 里有的（历史遗留的 activeId 指向但 ids 里没有，不算归属）。
+function sessionsContainingId(id) {
+  if (!id) return []
+  const dir = sessDirPath()
+  let files = []
+  try { files = nodefs.readdirSync(dir).filter(function (f) { return /\.json$/i.test(f) }).sort() } catch (_) { return [] }
+  const out = []
+  for (const f of files) {
+    const fp = joinPath(dir, f)
+    let j = null
+    try { j = JSON.parse(nodefs.readFileSync(fp, 'utf8')) } catch (_) { continue }
+    if (!j || !Array.isArray(j.ids) || j.ids.indexOf(id) < 0) continue
+    const key = String(f).replace(/\.json$/i, '')
+    if (sessKeyIsSafe(key)) out.push(key)
+  }
+  return out
+}
+// 把 id 放回这些会话组的**最前面**（去重；会话文件已不存在则跳过）。
+// 返回真正放回去的组数 —— 0 表示没找回原分组（历史条目 / 原会话文件被删）。
+// ⚠️ 只动 .sessions/*.json 的 ids；activeId 保持原样（恢复 ≠ 切换会话）。
+function reattachToSessions(sessKeys, id) {
+  if (!Array.isArray(sessKeys) || !sessKeys.length || !id) return 0
+  const dir = sessDirPath()
+  let restored = 0
+  for (const rawKey of sessKeys) {
+    const key = String(rawKey == null ? '' : rawKey)
+    if (!sessKeyIsSafe(key)) continue
+    const fp = joinPath(dir, key + '.json')
+    let j = null
+    try { j = JSON.parse(nodefs.readFileSync(fp, 'utf8')) } catch (_) { continue }
+    if (!j || !Array.isArray(j.ids)) continue
+    const keep = j.ids.filter(function (x) { return x !== id })
+    keep.unshift(id)                                  // ★ 插回最前面（清单排序/默认打开都靠它）
+    try {
+      nodefs.writeFileSync(fp, JSON.stringify({ activeId: j.activeId || null, ids: keep }, null, 2))
+    } catch (_) { continue }
+    try { sessStore.delete(key) } catch (_) {}        // 缓存必须清：否则内存里还是「摘掉后」的旧清单
+    restored++
+  }
+  return restored
+}
 // 删除一篇文档。
 // 返回 { ok:true, id, title, movedTo?, fileKept?, activeId } 或 { ok:false, code, error }
 async function deleteCanvasDoc(rawId) {
@@ -476,6 +528,9 @@ async function deleteCanvasDoc(rawId) {
   const c = canvases.get(id)
   if (!c) return { ok: false, code: 404, error: '文档不存在（可能已经被删除）' }
   const title = c.title || id
+  // ★ 2026-11-30：先记下它原来属于哪些会话组 —— detachFromAllSessions 摘除之后就查不到了。
+  //   恢复时按这份清单把它插回原分组（主人：「恢复后掉进『未归属』」）。
+  const sessKeys = sessionsContainingId(id)
   let absFile = ''
   if (c.filePath) {
     try { absFile = path.resolve(String(c.filePath)) } catch (_) { absFile = '' }
@@ -515,6 +570,8 @@ async function deleteCanvasDoc(rawId) {
               id: id,
               title: title,
               kind: 'internal',
+              // ★ 记下删除前所属的会话组 → 恢复时放回原分组（2026-11-30 主人）
+              sess: sessKeys,
               originalRel: String(rel).replace(/\\/g, '/'),
               fileRel: parts.slice(2).join('/'),
               size: sizeBefore,
@@ -543,6 +600,8 @@ async function deleteCanvasDoc(rawId) {
         id: id,
         title: title,
         kind: 'external',
+        // ★ 记下删除前所属的会话组 → 恢复时放回原分组（2026-11-30 主人）
+        sess: sessKeys,
         absPath: String(absFile).replace(/\\/g, '/'),
         at: trashNowIso(new Date()),
         size: sizeExt,
@@ -817,7 +876,8 @@ function uniqueRestoreAbs(destAbs) {
   return path.join(dir, stem + '-恢复-' + Date.now() + ext)
 }
 // 恢复 = 重新登记成画布：**沿用原 id**；原 id 已被占用 → 用路径哈希 id（仍被占则新 id）
-// ⚠️ 不同时登记进会话组：恢复的文档先落「未归属」（清单里看得见，不会凭空消失）
+// ⚠️ 这里只登记画布；「放回原会话组」由调用方在登记后调 reattachToSessions 完成
+//    （2026-11-30：恢复后要回到删除前所属的会话组，不再一律掉进「未归属」）。
 function registerRestoredCanvas(preferId, title, content, absPath) {
   const fp = String(absPath).replace(/\\/g, '/')
   // 同一文件已经登记过（比如回收站还开着时有人又 import 了它）→ 直接复用那条记录。
@@ -866,9 +926,15 @@ async function restoreTrashItem(rawKey) {
     const title = String(hit.item.title || baseName(abs).replace(/\.(md|markdown)$/i, '') || '未命名')
     const id = registerRestoredCanvas(hit.item.id, title, content, abs)
     removeExternalTombstone(key)
+    // ★ 2026-11-30：把 id 插回删除时记下的会话组最前面（历史墓碑没有 sess → 保持未归属）
+    const sessRestored = reattachToSessions(hit.item.sess, id) > 0
     try { await persistMeta() } catch (e) { console.error('[collab-canvas] 恢复后写 meta 失败:', e && e.message) }
-    console.log('[collab-canvas] 已从回收站恢复（外部）:', abs, '（' + title + '）')
-    return { ok: true, id: id, title: title, path: String(abs).replace(/\\/g, '/'), kind: 'external' }
+    console.log('[collab-canvas] 已从回收站恢复（外部）:', abs, '（' + title + '）'
+      + (sessRestored ? '' : ' ｜ 未找回原分组'))
+    return {
+      ok: true, id: id, title: title, path: String(abs).replace(/\\/g, '/'),
+      kind: 'external', sessRestored: sessRestored,
+    }
   }
   // 内部文件：先校验路径（manifest 可能被手改，绝不能让 ../ 越过 .trash），再搬回去
   const item = hit.item || {}
@@ -899,9 +965,16 @@ async function restoreTrashItem(rawKey) {
   const id = registerRestoredCanvas(hit.legacy ? null : item.id, title, content, destAbs)
   if (!hit.legacy) removeTrashManifestItem(hit.batchAbs, key)
   cleanupEmptyTrashBatch(hit.batchAbs)
+  // ★ 2026-11-30：把 id 插回删除时记下的会话组最前面。
+  //   历史条目（没有 sess）→ 不猜归属，保持未归属，返回 sessRestored:false 让客户端提示
+  const sessRestored = hit.legacy ? false : (reattachToSessions(item.sess, id) > 0)
   try { await persistMeta() } catch (e) { console.error('[collab-canvas] 恢复后写 meta 失败:', e && e.message) }
-  console.log('[collab-canvas] 已从回收站恢复:', destAbs, '（' + title + '）')
-  return { ok: true, id: id, title: title, path: String(destAbs).replace(/\\/g, '/'), kind: 'internal' }
+  console.log('[collab-canvas] 已从回收站恢复:', destAbs, '（' + title + '）'
+    + (sessRestored ? '' : ' ｜ 未找回原分组'))
+  return {
+    ok: true, id: id, title: title, path: String(destAbs).replace(/\\/g, '/'),
+    kind: 'internal', sessRestored: sessRestored,
+  }
 }
 // 永久删除：内部文件才真删；外部条目**只删墓碑**，原文件绝不碰。
 // 路径穿越的条目直接拒（400），不碰 .trash 之外的任何文件。

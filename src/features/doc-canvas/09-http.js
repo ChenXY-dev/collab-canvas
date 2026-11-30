@@ -265,7 +265,7 @@ function initCanvasHttpEndpoints(ctx, webServer) {
   // ─── 回收站（2026-11-30 主人：「点叉进回收站，回收站里能恢复、永久删除、清空」）──
   //   四条路由全部薄封装 → 实现在 05-mutations.js（一处代码，测试也直接测那些函数）
   //   GET  /api/canvas/trash            → { ok:true, items:[{key,title,kind,deletedAt,size,id}] }
-  //   POST /api/canvas/trash/restore    { key } → { ok:true, id, title, path }
+  //   POST /api/canvas/trash/restore    { key } → { ok:true, id, title, path, sessRestored }
   //   POST /api/canvas/trash/purge      { key } → { ok:true, key, deletedFile:true|false }
   //   POST /api/canvas/trash/empty      { confirm:true } → { ok:true, removed:N }
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash', handler: async (req, res) => {

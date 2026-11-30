@@ -437,7 +437,9 @@ async function main() {
     ok(/canvas-docs\/\.trash\//.test(cli), 'G9 确认文案写明文件会移到 canvas-docs/.trash/')
     ok(/不会删除原文件/.test(cli), 'G10 外部文件分支写清「不会删除原文件」')
     ok(/ccvGroupsCache\s*=\s*\{\s*at:\s*0/.test(cli), 'G11 成功后清清单缓存（ccvGroupsCache 归零）')
-    ok(/已删除《/.test(cli), 'G12 提示「已删除《标题》」')
+    // ★ 2026-11-30 task-39：主人要求口径改「回收」（文件只是移进回收站，不是真删）→
+    //   成功轻提示同步改成「已回收《标题》」。这里只跟文案，断言条数不变。
+    ok(/已回收《/.test(cli), 'G12 提示「已回收《标题》」（口径：回收不是删除）')
     ok(/opacity:\s*hv\s*\?\s*1\s*:\s*0/.test(cli), 'G13 ✕ 只在悬停时出现（opacity 跟随 hv）')
     ok(/ccvLastOpenedDoc/.test(cli), 'G14 记住最近打开的文档（删它时给提示）')
     ok(/ccvNextDocInGroup/.test(cli), 'G15 能找同组下一篇（删的是当前打开的那篇时自动打开）')

@@ -725,6 +725,145 @@ async function main() {
     try { fs.rmSync(evilDir, { recursive: true, force: true }) } catch (_) {}
     try { fs.rmSync(evilOut, { force: true }) } catch (_) {}
 
+    // ── M ① 删除时记下原会话组（manifest.sess / 外部墓碑.sess）────────
+    section('M ① 删除时记下原会话组（manifest.sess / 外部墓碑.sess）')
+    const noteM = path.join(docsDir, '分组笔记.md')
+    fs.writeFileSync(noteM, '分组笔记内容\n', 'utf8')
+    api.canvases.set('cv-sess', {
+      id: 'cv-sess', title: '分组笔记', type: 'document', content: '分组笔记内容\n',
+      version: 1, filePath: noteM.replace(/\\/g, '/'), history: [], redoStack: [], dirty: false, updatedAt: 50,
+    })
+    writeSession(docsDir, 'session-x', { activeId: 'cv-sess', ids: ['cv-sess'] })
+    writeSession(docsDir, 'session-y', { activeId: null, ids: ['cv-sess'] })
+    const rM = await post(routes, '/api/canvas/delete', { id: 'cv-sess' })
+    eq(rM.status, 200, 'M1 删除 200')
+    const movedM = (rM.json && rM.json.movedTo) || ''
+    const manM = readJsonFile(manifestPathOf(docsDir, movedM))
+    const itM = (manM && manM.items && manM.items[0]) || {}
+    ok(Array.isArray(itM.sess), 'M2 ★ manifest 条目里有 sess 数组（实际 ' + JSON.stringify(itM.sess) + '）')
+    eq(JSON.stringify(itM.sess), JSON.stringify(['session-x', 'session-y']),
+      'M3 ★ 记下所有含该 id 的会话键（按文件名排序）')
+    eq((readSession(docsDir, 'session-x') || {}).ids.indexOf('cv-sess'), -1, 'M4 删除后 session-x 里已摘掉')
+    eq((readSession(docsDir, 'session-y') || {}).ids.indexOf('cv-sess'), -1, 'M5 删除后 session-y 里已摘掉')
+    // 外部文件墓碑同样要记 sess（否则恢复后同样掉进未归属）
+    const extM = path.join(outside, '分组外部.md')
+    fs.writeFileSync(extM, '分组外部内容\n', 'utf8')
+    api.canvases.set('cv-sessext', {
+      id: 'cv-sessext', title: '分组外部', type: 'document', content: '分组外部内容\n',
+      version: 1, filePath: extM.replace(/\\/g, '/'), history: [], redoStack: [], dirty: false, updatedAt: 51,
+    })
+    writeSession(docsDir, 'session-extgrp', { activeId: 'cv-sessext', ids: ['cv-sessext'] })
+    const rM2 = await post(routes, '/api/canvas/delete', { id: 'cv-sessext' })
+    eq(rM2.status, 200, 'M6 外部文件删除 200')
+    const tombM = ((readJsonFile(path.join(docsDir, '.trash', 'external.json')) || {}).items || [])[0] || {}
+    eq(JSON.stringify(tombM.sess), JSON.stringify(['session-extgrp']), 'M7 ★ 外部墓碑也记 sess')
+    eq(fs.existsSync(extM), true, 'M8 外部原文件仍在（记 sess 不影响「不删文件」）')
+    // 外部墓碑恢复也要回原分组（与内部文件同一套 sess 逻辑）
+    const rM3 = await post(routes, '/api/canvas/trash/restore', { key: tombM.key })
+    eq(rM3.status, 200, 'M9 外部条目恢复 200')
+    eq(rM3.json && rM3.json.sessRestored, true, 'M10 ★ 外部条目恢复也回到原分组（sessRestored:true）')
+    eq((readSession(docsDir, 'session-extgrp') || {}).ids && readSession(docsDir, 'session-extgrp').ids[0],
+      'cv-sessext', 'M11 ★ session-extgrp 的 ids 最前面是它')
+    eq(fs.existsSync(extM), true, 'M12 恢复后外部原文件仍在')
+
+    // ── N ② 恢复 → 回到原会话组（ids 最前；scope=groups 不在未归属）──
+    section('N ② 恢复 → 回到原会话组（ids 最前；scope=groups 不在未归属）')
+    const keyM = String(itM.key || '')
+    const rN = await post(routes, '/api/canvas/trash/restore', { key: keyM })
+    eq(rN.status, 200, 'N1 恢复 200')
+    eq(rN.json && rN.json.sessRestored, true, 'N2 ★ 返回 sessRestored:true')
+    const sessX = readSession(docsDir, 'session-x') || { ids: [] }
+    const sessY = readSession(docsDir, 'session-y') || { ids: [] }
+    eq(sessX.ids[0], 'cv-sess', 'N3 ★ session-x 的 ids 最前面就是它')
+    eq(sessY.ids[0], 'cv-sess', 'N4 ★ session-y 的 ids 最前面也是它（记了几个组就放回几个）')
+    eq(sessX.ids.filter(function (x) { return x === 'cv-sess' }).length, 1, 'N5 同一组里没有重复')
+    const groupsN = await get(routes, '/api/canvas/list', 'scope=groups')
+    eq(groupsN.status, 200, 'N6 scope=groups 200')
+    const gN = (((groupsN.json && groupsN.json.groups) || []).filter(function (g) {
+      return (g.ids || []).indexOf('cv-sess') >= 0
+    }))[0] || null
+    ok(!!gN, 'N7 ★ scope=groups 里回到了某个会话组')
+    eq(gN && gN.sid, 'session-x', 'N8 归一后落在真会话组 session-x（既有「一篇只归一个组」规则）')
+    const groupedN = new Set()
+    ;((groupsN.json && groupsN.json.groups) || []).forEach(function (g) {
+      (g.ids || []).forEach(function (id) { groupedN.add(id) })
+    })
+    eq(groupedN.has('cv-sess'), true, 'N9 组 ids 里确实有它')
+    const unattachedN = ((groupsN.json && groupsN.json.canvases) || [])
+      .map(function (c) { return c && c.id })
+      .filter(function (id) { return id && !groupedN.has(id) })
+    eq(unattachedN.indexOf('cv-sess'), -1, 'N10 ★ 不在「未归属」里')
+
+    // ── O ③ 历史条目（manifest 没有 sess）→ 未归属 + sessRestored:false ──
+    section('O ③ 历史条目（manifest 无 sess）→ 未归属 + sessRestored:false')
+    const histBatchO = '20260103-000000'
+    const histDirO = path.join(docsDir, '.trash', histBatchO)
+    fs.mkdirSync(histDirO, { recursive: true })
+    fs.writeFileSync(path.join(histDirO, '历史无分组.md'), '历史无分组内容\n', 'utf8')
+    fs.writeFileSync(path.join(histDirO, 'manifest.json'), JSON.stringify({
+      at: '2026-01-03T00:00:00+08:00',
+      items: [{
+        key: 't-nosess', id: 'cv-nosess', title: '历史无分组', kind: 'internal',
+        originalRel: '历史无分组.md', fileRel: '历史无分组.md', size: 24, at: '2026-01-03T00:00:00+08:00',
+      }],
+    }, null, 2), 'utf8')
+    const rO = await post(routes, '/api/canvas/trash/restore', { key: 't-nosess' })
+    eq(rO.status, 200, 'O1 历史条目恢复 200')
+    eq(rO.json && rO.json.id, 'cv-nosess', 'O2 沿用 manifest 里的原 id')
+    eq(rO.json && rO.json.sessRestored, false, 'O3 ★ 没有 sess → sessRestored:false（不猜归属）')
+    ok(api.canvases.has('cv-nosess'), 'O4 画布已重新登记')
+    const groupsO = await get(routes, '/api/canvas/list', 'scope=groups')
+    const groupedO = new Set()
+    ;((groupsO.json && groupsO.json.groups) || []).forEach(function (g) {
+      (g.ids || []).forEach(function (id) { groupedO.add(id) })
+    })
+    eq(groupedO.has('cv-nosess'), false, 'O5 ★ 进「未归属」（没有任何组含它）')
+    let sessHasO = false
+    try {
+      fs.readdirSync(path.join(docsDir, '.sessions')).filter(function (f) { return /\.json$/i.test(f) })
+        .forEach(function (f) {
+          const j = readJsonFile(path.join(docsDir, '.sessions', f))
+          if (j && Array.isArray(j.ids) && j.ids.indexOf('cv-nosess') >= 0) sessHasO = true
+        })
+    } catch (_) {}
+    eq(sessHasO, false, 'O6 不猜归属：没有任何会话文件被塞进它')
+
+    // ── P ④ 原会话文件被删 → 恢复不报错、sessRestored:false ─────────
+    section('P ④ 原会话文件被删 → 恢复不报错、sessRestored:false')
+    const noteP = path.join(docsDir, '会话没了.md')
+    fs.writeFileSync(noteP, '会话没了内容\n', 'utf8')
+    api.canvases.set('cv-gone', {
+      id: 'cv-gone', title: '会话没了', type: 'document', content: '会话没了内容\n',
+      version: 1, filePath: noteP.replace(/\\/g, '/'), history: [], redoStack: [], dirty: false, updatedAt: 52,
+    })
+    writeSession(docsDir, 'session-gone', { activeId: 'cv-gone', ids: ['cv-gone'] })
+    const rP0 = await post(routes, '/api/canvas/delete', { id: 'cv-gone' })
+    const manP = readJsonFile(manifestPathOf(docsDir, (rP0.json && rP0.json.movedTo) || ''))
+    const itP = (manP && manP.items && manP.items[0]) || {}
+    eq(JSON.stringify(itP.sess), JSON.stringify(['session-gone']), 'P1 manifest 记下了 session-gone')
+    fs.rmSync(path.join(docsDir, '.sessions', 'session-gone.json'), { force: true })
+    const rP = await post(routes, '/api/canvas/trash/restore', { key: itP.key })
+    eq(rP.status, 200, 'P2 ★ 会话文件不在也照样恢复 200')
+    eq(rP.json && rP.json.sessRestored, false, 'P3 ★ sessRestored:false')
+    ok(api.canvases.has('cv-gone'), 'P4 画布重新登记')
+    eq(fs.existsSync(path.join(docsDir, '.sessions', 'session-gone.json')), false, 'P5 不凭空重建已删掉的会话文件')
+
+    // ── Q ⑤ 客户端文案：按钮「回收」/ 移到 canvas-docs/.trash/ / 永久删除不变 ──
+    section('Q ⑤ 客户端文案：按钮「回收」/ 移到 canvas-docs/.trash/ / 永久删除不变')
+    const cliQ = fs.readFileSync(path.join(ROOT, CLIENT), 'utf8')
+    ok(/cf\.busy \? '回收中…' : '回收'/.test(cliQ), 'Q1 ★ 确认条按钮文案是「回收」')
+    ok(cliQ.indexOf("'回收《'") >= 0, 'Q2 ★ 确认条开头是「回收《标题》」')
+    ok(cliQ.indexOf('文件会移到 canvas-docs/.trash/，可在回收站恢复') >= 0,
+      'Q3 ★ 内部文件确认文案写明「移到 canvas-docs/.trash/，可在回收站恢复」')
+    ok(cliQ.indexOf('这是外部文件：只注销登记，不会删除原文件') >= 0, 'Q4 外部文件确认文案口径不变')
+    ok(cliQ.indexOf("title: '移到回收站'") >= 0, 'Q5 ★ 文档行 ✕ 的 tooltip 是「移到回收站」')
+    eq(cliQ.indexOf("'删除《' + (c.title || c.id) + '》？文件会移到"), -1, 'Q6 确认条不再写「删除《X》」')
+    ok(cliQ.indexOf("'删除中…' : '删除'") < 0, 'Q7 按钮忙碌态不再写「删除中…」')
+    ok(cliQ.indexOf('永久删除《') >= 0 && cliQ.indexOf('文件将不能恢复') >= 0,
+      'Q8 ★ 永久删除那处文案保持不变')
+    ok(cliQ.indexOf('已回收《') >= 0, 'Q9 删除成功的轻提示改成「已回收」')
+    ok(cliQ.indexOf('未找回原分组') >= 0, 'Q10 恢复但没找回原分组时有可见提示')
+
     // ── J 客户端接线（静态检查）──────────────────────────────────────
     section('J 客户端：清单标题栏「🗑 回收站（N）」+ 回收站视图（恢复 / 永久删除 / 清空）')
     const cli = fs.readFileSync(path.join(ROOT, CLIENT), 'utf8')
@@ -850,6 +989,36 @@ async function main() {
     eq((lTrash5.json && lTrash5.json.total) || 0, 0, 'L15 真 HTTP 清空后回收站为空')
     eq(fs.existsSync(smExt), true, 'L16 ★ 真 HTTP 清空后外部原文件仍在')
     eq(readTextIf(smExt), bytesSmExt.toString('utf8'), 'L17 ★ 真 HTTP 清空后外部原文件内容不变')
+    // ★ task-39：真 HTTP「删除（带会话）→ 恢复 → scope=groups 回到原组」★
+    const smSess = path.join(docsDir, '冒烟-分组.md')
+    fs.writeFileSync(smSess, '# 冒烟分组\n', 'utf8')
+    api.canvases.set('cv-smSess', {
+      id: 'cv-smSess', title: '冒烟-分组', type: 'document', content: '# 冒烟分组\n',
+      version: 1, filePath: smSess.replace(/\\/g, '/'), history: [], redoStack: [], dirty: false, updatedAt: 1,
+    })
+    writeSession(docsDir, 'session-smoke', { activeId: 'cv-smSess', ids: ['cv-smSess'] })
+    const lDelS = await realRequest(http1.port, 'POST', '/api/canvas/delete', { id: 'cv-smSess' })
+    console.log('  [真 HTTP] 删除（带会话）→ ' + lDelS.status + ' ' + lDelS.body)
+    eq(lDelS.status, 200, 'L18 真 HTTP 删除（带会话）200')
+    const lTrashS = await realRequest(http1.port, 'GET', '/api/canvas/trash')
+    const lRowS = itemByTitle((lTrashS.json && lTrashS.json.items) || [], '冒烟-分组')
+    ok(!!lRowS, 'L19 回收站里能找到它')
+    const lRestS = await realRequest(http1.port, 'POST', '/api/canvas/trash/restore', { key: lRowS && lRowS.key })
+    console.log('  [真 HTTP] 恢复（带会话）→ ' + lRestS.status + ' ' + lRestS.body)
+    eq(lRestS.status, 200, 'L20 真 HTTP 恢复 200')
+    eq(lRestS.json && lRestS.json.sessRestored, true, 'L21 ★ 真 HTTP 恢复 sessRestored:true')
+    const lGroupsS = await realRequest(http1.port, 'GET', '/api/canvas/list?scope=groups')
+    const lGroupS = (((lGroupsS.json && lGroupsS.json.groups) || []).filter(function (g) {
+      return (g.ids || []).indexOf('cv-smSess') >= 0
+    }))[0] || null
+    console.log('  [真 HTTP] scope=groups 命中组 → ' + JSON.stringify(lGroupS))
+    ok(!!lGroupS, 'L22 ★ 真 HTTP scope=groups 里回到会话组')
+    eq(lGroupS && lGroupS.sid, 'session-smoke', 'L23 ★ 回到原组 session-smoke')
+    const lGroupedS = new Set()
+    ;((lGroupsS.json && lGroupsS.json.groups) || []).forEach(function (g) {
+      (g.ids || []).forEach(function (id) { lGroupedS.add(id) })
+    })
+    eq(lGroupedS.has('cv-smSess'), true, 'L24 在组里（不是未归属）')
   } finally {
     try { if (http1 && http1.server) http1.server.close() } catch (_) {}
     try { fs.rmSync(base, { recursive: true, force: true }) } catch (_) {}
