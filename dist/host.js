@@ -955,8 +955,32 @@ async function deleteCanvasDoc(rawId) {
         console.error('[collab-canvas] 删除前落盘失败（继续移动磁盘上那一份）:', title, e && e.message)
       }
       if (nodefs.existsSync(absFile)) {
+        // 移动前记尺寸 —— 移动后原位置就 stat 不到了，而回收站列表要显示大小
+        let sizeBefore = 0
+        try { const st = nodefs.statSync(absFile); if (st && st.isFile()) sizeBefore = st.size } catch (_) {}
         try {
           movedTo = moveCanvasFileToTrash(absFile)
+          // ★ 2026-11-30：同批目录写 manifest.json（回收站要能列出/恢复/永久删除）★
+          //   originalRel：相对 canvas-docs 的原路径（恢复时按它放回去）
+          //   fileRel    ：相对批次目录的路径（文件真正躺在回收站里的位置）
+          //   写失败不影响删除本身 —— 没有 manifest 的批次会走「历史批次」扫描，
+          //   仍然能列出/恢复（只是 id/title 要从文件名和批次时间合成）
+          try {
+            const parts = String(movedTo).split('/')          // ['.trash', <stamp>, ...]
+            const batchAbs = path.join(root, '.trash', parts[1])
+            appendTrashManifestItem(batchAbs, {
+              key: trashRandomKey(),
+              id: id,
+              title: title,
+              kind: 'internal',
+              originalRel: String(rel).replace(/\\/g, '/'),
+              fileRel: parts.slice(2).join('/'),
+              size: sizeBefore,
+              at: trashNowIso(new Date()),
+            })
+          } catch (e2) {
+            console.error('[collab-canvas] 写回收站 manifest 失败（文件已在回收站，稍后靠历史批次扫描）:', e2 && e2.message)
+          }
         } catch (e) {
           console.error('[collab-canvas] 移到回收站失败（不注销，文件和登记都保留）:', title, absFile, e && e.message)
           return { ok: false, code: 500, error: '移到回收站失败，未删除任何登记：' + (e && e.message) }
@@ -967,6 +991,23 @@ async function deleteCanvasDoc(rawId) {
   } else if (absFile) {
     // 外部导入：只注销登记，原文件一个字节都不碰
     fileKept = true
+    // ★ 2026-11-30：记一条墓碑（回收站里能看见、能恢复；永久删除也**只删墓碑**）★
+    //   原文件路径写进 absPath —— 恢复时按它重新读文件、重新登记（不搬动文件）
+    try {
+      let sizeExt = 0
+      try { const st = nodefs.statSync(absFile); if (st && st.isFile()) sizeExt = st.size } catch (_) {}
+      appendExternalTombstone({
+        key: trashRandomKey(),
+        id: id,
+        title: title,
+        kind: 'external',
+        absPath: String(absFile).replace(/\\/g, '/'),
+        at: trashNowIso(new Date()),
+        size: sizeExt,
+      })
+    } catch (e) {
+      console.error('[collab-canvas] 写回收站外部墓碑失败（只影响回收站可见性，原文件不受影响）:', e && e.message)
+    }
   }
   // 注销：会话清单 → 内存登记表 → activeId → meta
   const det = detachFromAllSessions(id)
@@ -980,6 +1021,388 @@ async function deleteCanvasDoc(rawId) {
     fileKept: fileKept || undefined,
     activeId: activeId,
   }
+}
+
+// ─── 回收站（2026-11-30 主人：「点叉进回收站，回收站里能恢复、永久删除、清空」）──
+// 数据都在 <docsDir>/.trash/ 下，分两种：
+//   ① 内部文件（原本就在 canvas-docs 里）：真的被移到
+//      .trash/<删除批次时间戳>/<原相对路径>，同批目录里留 manifest.json。
+//   ② 外部文件（导入的，原文件在 canvas-docs 外）：原文件**一个字节都不动**，
+//      只在 .trash/external.json 里记一条墓碑（absPath 指回原文件）。
+// 历史批次（上一版删除留下的、没有 manifest）也必须能列出/恢复：
+//   扫批次目录里的每个文件，用「批次时间 + 相对路径」**确定性地**合成 key。
+//   ⚠️ 同一份数据每次算出的 key 必须一致 —— 恢复/永久删除只拿到 key，
+//      算不出原来的条目就再也定位不到那个文件了。
+var TRASH_MANIFEST_NAME = 'manifest.json'
+var TRASH_EXTERNAL_NAME = 'external.json'
+function trashRootAbs() { return path.join(docsDirAbsPath(), '.trash') }
+
+// 本地时区的 ISO 字符串（形如 2026-11-30T18:30:00+08:00）—— 给人看、按时间排序都用它
+function trashNowIso(d) {
+  d = d || new Date()
+  const p = function (n) { return String(n).padStart(2, '0') }
+  const off = -d.getTimezoneOffset()
+  const sign = off >= 0 ? '+' : '-'
+  const ao = Math.abs(off)
+  return String(d.getFullYear()) + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+    + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+    + sign + p(Math.floor(ao / 60)) + ':' + p(ao % 60)
+}
+// 批次目录名 -> 时间：20260102-030405 -> 2026-01-02T03:04:05+08:00（历史批次没有 manifest，只能这样还原时间）
+function trashStampToIso(stamp) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(String(stamp || ''))
+  if (!m) return ''
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]))
+  return isNaN(d.getTime()) ? '' : trashNowIso(d)
+}
+// 随机 key：t- + 8 位 base36（同一批里也几乎不可能撞）
+function trashRandomKey() {
+  return 't-' + Math.random().toString(36).slice(2, 10).padEnd(8, '0')
+}
+// 历史批次条目的确定性 key（不能随机：每次列出来的必须还能再定位到同一个文件）
+function trashLegacyKey(batchName, rel) {
+  let h = 5381
+  const s = String(batchName) + '/' + String(rel)
+  for (let i = 0; i < s.length; i++) h = (((h << 5) + h + s.charCodeAt(i)) | 0)
+  return 't-h' + ('0000000' + (h >>> 0).toString(36)).slice(-7)
+}
+// 回收站条目里的相对路径必须是「干净的相对路径」：拒绝绝对路径 / ../ / 空段
+function isSafeTrashRel(rel) {
+  if (typeof rel !== 'string' || !rel) return false
+  const s = rel.replace(/\\/g, '/')
+  if (!s || s.charAt(0) === '/' || /^[A-Za-z]:/.test(s)) return false
+  const parts = s.split('/')
+  for (const p of parts) {
+    if (!p || p === '.' || p === '..') return false
+  }
+  return true
+}
+// rootAbs 下的 rel 解析成绝对路径；越界（../、绝对路径、正好落到根上）返回 ''
+function resolveInsideAbs(rootAbs, rel) {
+  if (!rootAbs || !isSafeTrashRel(rel)) return ''
+  const abs = path.resolve(rootAbs, String(rel).replace(/\\/g, '/'))
+  let back = ''
+  try { back = path.relative(rootAbs, abs) } catch (_) { return '' }
+  if (!back || back === '..' || path.isAbsolute(back) || back.indexOf('..' + path.sep) === 0) return ''
+  return abs
+}
+function readJsonSafe(abs) {
+  try { return JSON.parse(nodefs.readFileSync(abs, 'utf8')) } catch (_) { return null }
+}
+function writeJsonSafe(abs, obj) {
+  try { nodefs.mkdirSync(path.dirname(abs), { recursive: true }) } catch (_) {}
+  nodefs.writeFileSync(abs, JSON.stringify(obj, null, 2), 'utf8')
+}
+// 回收站里的批次目录（名字就是删除时间 YYYYMMDD-HHmmss，按名倒序 = 按时间新→旧）
+function trashBatchDirsNewestFirst() {
+  let names = []
+  try { names = nodefs.readdirSync(trashRootAbs(), { withFileTypes: true }) } catch (_) { return [] }
+  return names.filter(function (e) {
+    return e && typeof e.isDirectory === 'function' && e.isDirectory() && /^\d{8}-\d{6}$/.test(e.name)
+  }).map(function (e) { return e.name }).sort().reverse()
+}
+function readTrashManifest(batchAbs) {
+  const j = readJsonSafe(path.join(batchAbs, TRASH_MANIFEST_NAME))
+  if (!j || !Array.isArray(j.items)) return null
+  return j
+}
+// 追加/覆盖一条（同一批次同一秒可能有多次删除 → 必须合并，不能覆盖别人的条目）
+function appendTrashManifestItem(batchAbs, item) {
+  const mp = path.join(batchAbs, TRASH_MANIFEST_NAME)
+  let man = { at: item.at, items: [] }
+  try {
+    const j = JSON.parse(nodefs.readFileSync(mp, 'utf8'))
+    if (j && Array.isArray(j.items)) man = j
+  } catch (_) { /* 第一次写这个批次 */ }
+  if (!man.at) man.at = item.at
+  man.items = (man.items || []).filter(function (x) { return !x || x.key !== item.key })
+  man.items.push(item)
+  writeJsonSafe(mp, man)
+  return true
+}
+function readExternalTombstones() {
+  const j = readJsonSafe(path.join(trashRootAbs(), TRASH_EXTERNAL_NAME))
+  if (!j || !Array.isArray(j.items)) return []
+  return j.items.filter(function (x) { return x && typeof x === 'object' })
+}
+function writeExternalTombstones(items) {
+  writeJsonSafe(path.join(trashRootAbs(), TRASH_EXTERNAL_NAME), { items: items || [] })
+}
+function appendExternalTombstone(item) {
+  const items = readExternalTombstones().filter(function (x) { return x.key !== item.key })
+  items.push(item)
+  writeExternalTombstones(items)
+  return true
+}
+// 递归列出批次目录里的文件（跳过 manifest / external.json 这类元数据文件）
+function walkTrashFiles(dirAbs, baseRel, out) {
+  let ents = []
+  try { ents = nodefs.readdirSync(dirAbs, { withFileTypes: true }) } catch (_) { return out }
+  ents.sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0) })
+  for (const ent of ents) {
+    const name = ent.name
+    if (name === TRASH_MANIFEST_NAME || name === TRASH_EXTERNAL_NAME) continue
+    const abs = path.join(dirAbs, name)
+    const rel = baseRel ? (baseRel + '/' + name) : name
+    if (ent.isDirectory()) walkTrashFiles(abs, rel, out)
+    else if (ent.isFile()) out.push({ abs: abs, rel: rel })
+  }
+  return out
+}
+// 回收站列表（外部墓碑 + 内部批次），按删除时间倒序。
+// 兼容历史：批次目录没有 manifest（上一版删除留下的）→ 扫目录合成条目。
+function listTrashItems() {
+  const out = []
+  // ① 外部墓碑
+  readExternalTombstones().forEach(function (t) {
+    if (!t || !t.key) return
+    out.push({
+      key: String(t.key),
+      title: String(t.title || baseName(String(t.absPath || '')) || '外部文件'),
+      kind: 'external',
+      deletedAt: String(t.at || ''),
+      size: (typeof t.size === 'number' && t.size >= 0) ? t.size : 0,
+      id: t.id || null,
+      absPath: String(t.absPath || ''),
+    })
+  })
+  // ② 内部批次（新 → 旧）
+  const root = docsDirAbsPath()
+  for (const batch of trashBatchDirsNewestFirst()) {
+    const batchAbs = path.join(root, '.trash', batch)
+    const man = readTrashManifest(batchAbs)
+    if (man && man.items.length) {
+      for (const it of man.items) {
+        if (!it || !it.key) continue
+        let size = (typeof it.size === 'number' && it.size >= 0) ? it.size : 0
+        if (!size && isSafeTrashRel(it.fileRel)) {
+          const fAbs = resolveInsideAbs(batchAbs, it.fileRel)
+          try { if (fAbs) { const st = nodefs.statSync(fAbs); if (st && st.isFile()) size = st.size } } catch (_) {}
+        }
+        out.push({
+          key: String(it.key),
+          title: String(it.title || (it.fileRel ? baseName(String(it.fileRel)).replace(/\.(md|markdown)$/i, '') : '')),
+          kind: 'internal',
+          deletedAt: String(it.at || man.at || trashStampToIso(batch)),
+          size: size,
+          id: it.id || null,
+        })
+      }
+      continue
+    }
+    // 历史批次：没有 manifest（或 manifest 是空壳）→ 扫目录里的文件
+    const legacyIso = trashStampToIso(batch)
+    for (const f of walkTrashFiles(batchAbs, '', [])) {
+      let size = 0
+      try { const st = nodefs.statSync(f.abs); if (st && st.isFile()) size = st.size } catch (_) {}
+      out.push({
+        key: trashLegacyKey(batch, f.rel),
+        title: baseName(f.rel).replace(/\.(md|markdown)$/i, '') || f.rel,
+        kind: 'internal',
+        deletedAt: legacyIso,
+        size: size,
+        id: null,
+      })
+    }
+  }
+  out.sort(function (a, b) { return (Date.parse(b.deletedAt) || 0) - (Date.parse(a.deletedAt) || 0) })
+  return out
+}
+// 按 key 找回条目：外部墓碑 → 内部 manifest → 历史批次（确定性 key）
+function findTrashEntry(rawKey) {
+  const key = String(rawKey == null ? '' : rawKey).trim()
+  if (!key) return { error: { code: 400, error: '缺少回收站条目 key' } }
+  const tomb = readExternalTombstones()
+  const ti = tomb.findIndex(function (x) { return x && x.key === key })
+  if (ti >= 0) return { kind: 'external', item: tomb[ti] }
+  const root = docsDirAbsPath()
+  const batches = trashBatchDirsNewestFirst()
+  for (const batch of batches) {
+    const batchAbs = path.join(root, '.trash', batch)
+    const man = readTrashManifest(batchAbs)
+    if (!man) continue
+    const idx = man.items.findIndex(function (x) { return x && x.key === key })
+    if (idx >= 0) return { kind: 'internal', batch: batch, batchAbs: batchAbs, item: man.items[idx], legacy: false }
+  }
+  for (const batch of batches) {
+    const batchAbs = path.join(root, '.trash', batch)
+    for (const f of walkTrashFiles(batchAbs, '', [])) {
+      if (trashLegacyKey(batch, f.rel) !== key) continue
+      return {
+        kind: 'internal', batch: batch, batchAbs: batchAbs, legacy: true,
+        fileRel: f.rel, abs: f.abs,
+        title: baseName(f.rel).replace(/\.(md|markdown)$/i, '') || f.rel,
+        deletedAt: trashStampToIso(batch), size: 0,
+      }
+    }
+  }
+  return { error: { code: 404, error: '回收站里没有这条记录（可能已被恢复或清空）' } }
+}
+function removeTrashManifestItem(batchAbs, key) {
+  const mp = path.join(batchAbs, TRASH_MANIFEST_NAME)
+  const man = readTrashManifest(batchAbs)
+  if (!man) return false
+  const keep = man.items.filter(function (x) { return !x || x.key !== key })
+  if (keep.length === man.items.length) return false
+  if (!keep.length) {
+    try { nodefs.unlinkSync(mp) } catch (_) {}
+  } else writeJsonSafe(mp, { at: man.at, items: keep })
+  return true
+}
+function removeExternalTombstone(key) {
+  const list = readExternalTombstones()
+  const keep = list.filter(function (x) { return x && x.key !== key })
+  if (keep.length === list.length) return false
+  writeExternalTombstones(keep)
+  return true
+}
+// 条目清空后把空批次目录收掉（.trash 本身保留）
+function cleanupEmptyTrashBatch(batchAbs) {
+  try {
+    if (!nodefs.readdirSync(batchAbs).length) nodefs.rmdirSync(batchAbs)
+  } catch (_) {}
+}
+// 同名冲突 → xxx-恢复1.md / xxx-恢复2.md …（绝不覆盖已存在的文件）
+function uniqueRestoreAbs(destAbs) {
+  if (!nodefs.existsSync(destAbs)) return destAbs
+  const dir = path.dirname(destAbs)
+  const ext = path.extname(destAbs)
+  const stem = path.basename(destAbs, ext)
+  for (let n = 1; n <= 999; n++) {
+    const cand = path.join(dir, stem + '-恢复' + n + ext)
+    if (!nodefs.existsSync(cand)) return cand
+  }
+  return path.join(dir, stem + '-恢复-' + Date.now() + ext)
+}
+// 恢复 = 重新登记成画布：**沿用原 id**；原 id 已被占用 → 用路径哈希 id（仍被占则新 id）
+// ⚠️ 不同时登记进会话组：恢复的文档先落「未归属」（清单里看得见，不会凭空消失）
+function registerRestoredCanvas(preferId, title, content, absPath) {
+  const fp = String(absPath).replace(/\\/g, '/')
+  // 同一文件已经登记过（比如回收站还开着时有人又 import 了它）→ 直接复用那条记录。
+  // 绝不能再造第二条指向同一 filePath 的记录：两条各持一份内存内容，旧的那条
+  // 一旦保存就会把文件覆盖回旧内容（2026-09-13 实测过的重复画布事故）。
+  const fileKey = canvasFileKey(fp)
+  let same = null
+  canvases.forEach(function (c) {
+    if (same || !c || !c.filePath) return
+    if (canvasFileKey(c.filePath) === fileKey) same = c
+  })
+  if (same) return same.id
+  let id = ''
+  const pid = String(preferId || '').trim()
+  if (pid && pid !== 'scratch' && !canvases.has(pid)) id = pid
+  if (!id) {
+    const fid = fileCanvasIdFor(fp)
+    if (!canvases.has(fid.id)) id = fid.id
+  }
+  if (!id) id = 'cv-' + Date.now().toString(36) + '-' + (++idSeq)
+  const t = String(title || baseName(absPath).replace(/\.(md|markdown)$/i, '') || '未命名')
+  canvases.set(id, {
+    id: id, title: t, type: 'document', content: String(content == null ? '' : content),
+    version: 1, filePath: fp, history: [], redoStack: [], dirty: false, updatedAt: Date.now(),
+  })
+  return id
+}
+// 从回收站恢复一条。版本失序/并发只在宿主内部发生，所以这里直接同步改盘后再落 meta。
+async function restoreTrashItem(rawKey) {
+  const key = String(rawKey == null ? '' : rawKey).trim()
+  const hit = findTrashEntry(key)
+  if (hit.error) return { ok: false, code: hit.error.code, error: hit.error.error }
+  if (hit.kind === 'external') {
+    // 外部文件：原文件必须还在（不在就明确告诉用户，不能假装恢复成功）
+    const absRaw = String(hit.item.absPath || '')
+    let abs = ''
+    try { abs = path.resolve(absRaw) } catch (_) { abs = '' }
+    if (!abs || !nodefs.existsSync(abs)) return { ok: false, code: 404, error: '原文件已不在了，无法恢复' }
+    let st = null
+    try { st = nodefs.statSync(abs) } catch (_) {}
+    if (!st || !st.isFile()) return { ok: false, code: 404, error: '原文件已不在了，无法恢复' }
+    let content = ''
+    try { content = nodefs.readFileSync(abs, 'utf8') } catch (e) {
+      return { ok: false, code: 400, error: '原文件读不出来：' + ((e && e.message) || e) }
+    }
+    const title = String(hit.item.title || baseName(abs).replace(/\.(md|markdown)$/i, '') || '未命名')
+    const id = registerRestoredCanvas(hit.item.id, title, content, abs)
+    removeExternalTombstone(key)
+    try { await persistMeta() } catch (e) { console.error('[collab-canvas] 恢复后写 meta 失败:', e && e.message) }
+    console.log('[collab-canvas] 已从回收站恢复（外部）:', abs, '（' + title + '）')
+    return { ok: true, id: id, title: title, path: String(abs).replace(/\\/g, '/'), kind: 'external' }
+  }
+  // 内部文件：先校验路径（manifest 可能被手改，绝不能让 ../ 越过 .trash），再搬回去
+  const item = hit.item || {}
+  const fileRel = hit.legacy ? hit.fileRel : item.fileRel
+  if (!isSafeTrashRel(fileRel)) return { ok: false, code: 400, error: '回收站记录路径非法（拒绝越界访问）' }
+  const srcAbs = resolveInsideAbs(hit.batchAbs, fileRel)
+  if (!srcAbs) return { ok: false, code: 400, error: '回收站记录路径非法（拒绝越界访问）' }
+  if (!nodefs.existsSync(srcAbs)) return { ok: false, code: 404, error: '回收站里的文件不在了（可能已被永久删除）' }
+  const root = docsDirAbsPath()
+  let origRel = String(hit.legacy ? hit.fileRel : (item.originalRel || fileRel)).replace(/\\/g, '/')
+  if (!isSafeTrashRel(origRel)) return { ok: false, code: 400, error: '原路径非法，拒绝恢复' }
+  if (origRel.split('/')[0].toLowerCase() === '.trash') return { ok: false, code: 400, error: '原路径非法（不能恢复到回收站里）' }
+  const destAbs0 = resolveInsideAbs(root, origRel)
+  if (!destAbs0) return { ok: false, code: 400, error: '原路径非法，拒绝恢复' }
+  const destAbs = uniqueRestoreAbs(destAbs0)
+  try { nodefs.mkdirSync(path.dirname(destAbs), { recursive: true }) } catch (_) {}
+  try {
+    nodefs.renameSync(srcAbs, destAbs)
+  } catch (e) {
+    if (!e || e.code !== 'EXDEV') return { ok: false, code: 500, error: '恢复失败：' + ((e && e.message) || e) }
+    nodefs.copyFileSync(srcAbs, destAbs)
+    nodefs.unlinkSync(srcAbs)
+  }
+  let content = ''
+  try { content = nodefs.readFileSync(destAbs, 'utf8') } catch (_) {}
+  const baseTitle = baseName(fileRel).replace(/\.(md|markdown)$/i, '')
+  const title = String(hit.legacy ? (baseTitle || '未命名') : (item.title || baseTitle || '未命名'))
+  const id = registerRestoredCanvas(hit.legacy ? null : item.id, title, content, destAbs)
+  if (!hit.legacy) removeTrashManifestItem(hit.batchAbs, key)
+  cleanupEmptyTrashBatch(hit.batchAbs)
+  try { await persistMeta() } catch (e) { console.error('[collab-canvas] 恢复后写 meta 失败:', e && e.message) }
+  console.log('[collab-canvas] 已从回收站恢复:', destAbs, '（' + title + '）')
+  return { ok: true, id: id, title: title, path: String(destAbs).replace(/\\/g, '/'), kind: 'internal' }
+}
+// 永久删除：内部文件才真删；外部条目**只删墓碑**，原文件绝不碰。
+// 路径穿越的条目直接拒（400），不碰 .trash 之外的任何文件。
+function purgeTrashItem(rawKey) {
+  const key = String(rawKey == null ? '' : rawKey).trim()
+  const hit = findTrashEntry(key)
+  if (hit.error) return { ok: false, code: hit.error.code, error: hit.error.error }
+  if (hit.kind === 'external') {
+    const title = String((hit.item && hit.item.title) || '')
+    removeExternalTombstone(key)
+    console.log('[collab-canvas] 已永久删除回收站记录（外部墓碑，原文件未动）:', title)
+    return { ok: true, key: key, kind: 'external', deletedFile: false }
+  }
+  const fileRel = hit.legacy ? hit.fileRel : (hit.item && hit.item.fileRel)
+  if (!isSafeTrashRel(fileRel)) return { ok: false, code: 400, error: '回收站记录路径非法（拒绝越界删除）' }
+  const abs = hit.legacy ? hit.abs : resolveInsideAbs(hit.batchAbs, fileRel)
+  if (!abs) return { ok: false, code: 400, error: '回收站记录路径非法（拒绝越界删除）' }
+  let deletedFile = false
+  try {
+    if (nodefs.existsSync(abs)) { nodefs.unlinkSync(abs); deletedFile = true }
+  } catch (e) {
+    return { ok: false, code: 500, error: '永久删除失败：' + ((e && e.message) || e) }
+  }
+  if (!hit.legacy) removeTrashManifestItem(hit.batchAbs, key)
+  cleanupEmptyTrashBatch(hit.batchAbs)
+  console.log('[collab-canvas] 已永久删除回收站文件:', abs, '（deletedFile=' + deletedFile + '）')
+  return { ok: true, key: key, kind: 'internal', deletedFile: deletedFile }
+}
+// 清空回收站：所有批次里的文件全删 + 墓碑清空。confirm 必须是布尔 true（防误点）。
+function emptyTrash(rawConfirm) {
+  if (rawConfirm !== true) return { ok: false, code: 400, error: '清空回收站需要 confirm:true' }
+  const items = listTrashItems()
+  const root = docsDirAbsPath()
+  for (const batch of trashBatchDirsNewestFirst()) {
+    const batchAbs = path.join(root, '.trash', batch)
+    for (const f of walkTrashFiles(batchAbs, '', [])) {
+      try { nodefs.unlinkSync(f.abs) } catch (_) { /* 单个删不掉也继续，尽量清干净 */ }
+    }
+    try { nodefs.rmSync(batchAbs, { recursive: true, force: true }) } catch (_) {}
+  }
+  if (readExternalTombstones().length) writeExternalTombstones([])
+  console.log('[collab-canvas] 已清空回收站：', items.length, '条')
+  return { ok: true, removed: items.length }
 }
 
 async function setRootDoc(newRoot) {
@@ -1699,6 +2122,46 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
       const body = await httpReadJson(req)
       const r = await deleteCanvasDoc(body && body.id)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
+  // ─── 回收站（2026-11-30 主人：「点叉进回收站，回收站里能恢复、永久删除、清空」）──
+  //   四条路由全部薄封装 → 实现在 05-mutations.js（一处代码，测试也直接测那些函数）
+  //   GET  /api/canvas/trash            → { ok:true, items:[{key,title,kind,deletedAt,size,id}] }
+  //   POST /api/canvas/trash/restore    { key } → { ok:true, id, title, path }
+  //   POST /api/canvas/trash/purge      { key } → { ok:true, key, deletedFile:true|false }
+  //   POST /api/canvas/trash/empty      { confirm:true } → { ok:true, removed:N }
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash', handler: async (req, res) => {
+    try {
+      if (req.method !== 'GET') { httpError(res, 405, { ok: false, error: '只收 GET' }); return }
+      const items = listTrashItems()
+      httpJson(res, { ok: true, items: items, total: items.length })
+    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+  }}))
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash/restore', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = await restoreTrashItem(body && body.key)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash/purge', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = purgeTrashItem(body && body.key)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash/empty', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = emptyTrash(body && body.confirm)
       if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
       httpJson(res, r)
     } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }

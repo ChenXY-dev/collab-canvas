@@ -1193,12 +1193,195 @@
       return null
     }
 
+    // ─── 回收站视图（2026-11-30 主人：「点叉进回收站，回收站里能恢复、永久删除、清空」）──
+    //   数据：GET /api/canvas/trash
+    //   宿主把两种条目一起返回，用 kind 区分。界面必须**说清**两种永久删除的后果完全不同：
+    //     · 内部文件（真的被搬进了 .trash）→ 文件将不能恢复
+    //     · 外部文件（原文件一直在原地没动）→ 只移除回收站记录，原文件（路径）不会被删
+    function ccvTrashTime(s) {
+      var d = new Date(String(s || ''))
+      if (isNaN(d.getTime())) return String(s || '')
+      var p = function (n) { return String(n).padStart(2, '0') }
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+        + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+    }
+    function ccvTrashSize(n) {
+      n = Number(n) || 0
+      if (n < 1024) return n + ' B'
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB'
+      return (n / 1024 / 1024).toFixed(1) + ' MB'
+    }
+    // 回收站里的小按钮（与清单里删除确认条的视觉一致；不引入新样式依赖）
+    function ccvTrashBtnStyle(danger) {
+      return {
+        flex: 'none', height: '22px', padding: '0 10px',
+        fontSize: '12px', lineHeight: '22px',
+        color: danger ? 'var(--dsw-alias-bg-overlay,#fff)' : 'var(--dsw-alias-label-primary,#1a1a1a)',
+        background: danger ? 'var(--dsw-alias-state-error-primary,#d33)' : '0 0',
+        border: danger ? 'none' : '.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.4))',
+        borderRadius: 'var(--dsw-radius-sm,4px)', cursor: 'pointer',
+      }
+    }
+    function CcvTrashRow(props) {
+      var it = (props && props.item) || {}
+      var key = String(it.key || '')
+      var title = String(it.title || key)
+      var isExternal = (it.kind === 'external')
+      var cfBox = React.useState(false)        // 永久删除的就地二次确认（不用 window.confirm）
+      var cf = cfBox[0], setCf = cfBox[1]
+      var busyBox = React.useState('')         // '' | 'restore' | 'purge'
+      var busy = busyBox[0], setBusy = busyBox[1]
+      var errBox = React.useState('')
+      var err = errBox[0], setErr = errBox[1]
+      var stopEv = function (e) {
+        try { e.stopPropagation(); e.preventDefault() } catch (_) {}
+      }
+      var done = function (action, d) {
+        setBusy('')
+        setCf(false)
+        setErr('')
+        if (props && typeof props.onDone === 'function') props.onDone(action, it, d)
+      }
+      var fail = function (x) {
+        var d = x && x.d
+        var msg = (d && d.error) || ('宿主返回 HTTP ' + (x && x.status))
+        setBusy('')
+        setErr(String(msg))
+        ccvLog('回收站操作失败 ✗ ' + title + ' ｜ ' + msg)
+      }
+      var doRestore = function (e) {
+        stopEv(e)
+        if (busy) return
+        setErr('')
+        setBusy('restore')
+        fetch('/api/canvas/trash/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: key }),
+          cache: 'no-store',
+        })
+          .then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d } }) })
+          .then(function (x) {
+            if (!x || !x.d || x.d.ok !== true) { fail(x); return }
+            done('restore', x.d)
+          })
+          .catch(function (e2) { fail({ status: 0, d: { error: (e2 && e2.message) || '网络错误' } }) })
+      }
+      var startPurge = function (e) {
+        stopEv(e)
+        if (busy) return
+        setErr('')
+        setCf(true)
+      }
+      var cancelPurge = function (e) {
+        stopEv(e)
+        setCf(false)
+        setErr('')
+      }
+      var doPurge = function (e) {
+        stopEv(e)
+        if (busy) return
+        setErr('')
+        setBusy('purge')
+        fetch('/api/canvas/trash/purge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: key }),
+          cache: 'no-store',
+        })
+          .then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d } }) })
+          .then(function (x) {
+            if (!x || !x.d || x.d.ok !== true) { fail(x); return }
+            done('purge', x.d)
+          })
+          .catch(function (e2) { fail({ status: 0, d: { error: (e2 && e2.message) || '网络错误' } }) })
+      }
+      if (cf) {
+        // 文案按 kind 分开：内部是真删；外部绝不碰原文件，还要把路径摊开给主人看
+        var confirmText = isExternal
+          ? ('永久删除《' + title + '》？只会移除回收站记录，原文件（' + (it.absPath || '外部文件') + '）不会被删')
+          : ('永久删除《' + title + '》？文件将不能恢复')
+        return h('div', {
+          'data-ccv-doc-trash-confirm': key,
+          style: Object.assign({}, CCV_ROW_BASE, {
+            flexWrap: 'wrap', rowGap: '4px',
+            background: 'var(--dsw-alias-bg-layer-2,rgba(128,128,128,.10))',
+          }),
+        },
+          h('span', { style: { flex: '1 1 100%', fontSize: '12px', lineHeight: 1.5 } }, confirmText),
+          err ? h('span', {
+            'data-ccv-doc-trash-error': key,
+            style: { flex: '1 1 100%', fontSize: '12px', lineHeight: 1.5, color: 'var(--dsw-alias-state-error-primary,#d33)' },
+          }, '操作失败：' + err) : null,
+          h('button', {
+            type: 'button', 'data-ccv-doc-trash-purge-ok': key,
+            disabled: busy === 'purge',
+            onClick: doPurge,
+            style: Object.assign(ccvTrashBtnStyle(true), { marginLeft: 'auto', opacity: busy === 'purge' ? 0.6 : 1 }),
+          }, busy === 'purge' ? '删除中…' : '永久删除'),
+          h('button', {
+            type: 'button', 'data-ccv-doc-trash-purge-cancel': key,
+            onClick: cancelPurge,
+            style: ccvTrashBtnStyle(false),
+          }, '取消'))
+      }
+      return h('div', {
+        'data-ccv-doc-trash-row': key,
+        style: Object.assign({}, CCV_ROW_BASE, { flexWrap: 'wrap', rowGap: '2px' }),
+      },
+        h('span', { style: { display: 'flex', flex: 'none', color: 'var(--dsw-alias-label-tertiary,#6b7280)' } },
+          h(CcvFileGlyph, { size: 16 })),
+        h('span', {
+          title: title,
+          style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+        }, title),
+        h('span', {
+          style: {
+            flex: 'none', marginLeft: '6px', padding: '0 5px',
+            fontSize: '11px', lineHeight: '16px', borderRadius: '3px',
+            color: isExternal
+              ? 'var(--dsw-alias-state-warning-primary,#b45309)'
+              : 'var(--dsw-alias-label-secondary,#6b7280)',
+            background: isExternal ? 'rgba(180,83,9,.10)' : 'rgba(128,128,128,.10)',
+            border: '.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.4))',
+          },
+        }, isExternal ? '外部' : '内部'),
+        h('span', {
+          style: {
+            flex: 'none', paddingLeft: '8px', fontSize: '12px',
+            color: 'var(--dsw-alias-label-tertiary,#6b7280)',
+          },
+        }, ccvTrashTime(it.deletedAt) + ' · ' + ccvTrashSize(it.size)),
+        err ? h('span', {
+          'data-ccv-doc-trash-error': key,
+          style: { flex: '1 1 100%', fontSize: '12px', lineHeight: 1.5, color: 'var(--dsw-alias-state-error-primary,#d33)' },
+        }, '操作失败：' + err) : null,
+        h('button', {
+          type: 'button', 'data-ccv-doc-trash-restore': key,
+          title: '恢复：文件回到原来位置，并重新登记成话布文档',
+          disabled: !!busy,
+          onClick: doRestore,
+          style: Object.assign(ccvTrashBtnStyle(false), { marginLeft: 'auto', opacity: busy ? 0.6 : 1 }),
+        }, busy === 'restore' ? '恢复中…' : '恢复'),
+        h('button', {
+          type: 'button', 'data-ccv-doc-trash-purge': key,
+          title: isExternal ? '只移除回收站记录，不删原文件' : '永久删除文件（不可恢复）',
+          disabled: !!busy,
+          onClick: startPurge,
+          style: Object.assign(ccvTrashBtnStyle(true), { opacity: busy ? 0.6 : 1 }),
+        }, '永久删除'))
+    }
+
     function CcvDocsView(props) {
       var sessionId = (props && props.sessionId) || ''
       // 初始就吃缓存 ✓（第二次进二级页 = 立刻有内容 ✓ 不用等 ✓）
       var st = React.useState({
         loading: !ccvGroupsCache.data, err: ccvGroupsCache.err,
         data: ccvGroupsCache.data, open: ccvDocOpenState, rev: 0,
+        // ★ 回收站（2026-11-30）：清单标题栏「🗑 回收站（N）」→ 回收站视图
+        //   trashN 是条目数（0 时入口禁用）；trashView 打开时清单区域整块换成回收站
+        trash: [], trashN: 0, trashView: false, trashLoading: false, trashErr: '',
+        trashRev: 0, emptyAsk: false, emptyBusy: false, emptyErr: '',
       })
       var s = st[0], setS = st[1]
       // 切到二级页 + 拖动后刷新 ✓（有缓存就直接显示 ✓ 过期才真去拉 ✓）
@@ -1219,6 +1402,32 @@
           })
           return function () { alive = false }
       }, [s.rev])
+      // ★ 回收站列表（2026-11-30）★
+      //   进标签页就拉一次（标题栏要显示 N）；打开回收站与每次操作后靠 trashRev 再拉。
+      //   失败不阻塞清单：只在回收站视图里显示红字，标题栏计数保持上一次的值。
+      React.useEffect(function () {
+        var alive = true
+        fetch('/api/canvas/trash', { cache: 'no-store' })
+          .then(function (r) { return r.json() })
+          .then(function (d) {
+            if (!alive) return
+            var items = (d && d.ok !== false && Array.isArray(d.items)) ? d.items : []
+            setS(function (p) {
+              return Object.assign({}, p, {
+                trash: items, trashN: items.length, trashLoading: false,
+                trashErr: (d && d.ok === false) ? (d.error || '读不到') : '',
+              })
+            })
+            ccvLog('回收站：' + items.length + ' 条' + ((d && d.ok === false) ? (' ✗ ' + (d.error || '')) : ''))
+          })
+          .catch(function (e) {
+            if (!alive) return
+            setS(function (p) {
+              return Object.assign({}, p, { trashLoading: false, trashErr: (e && e.message) || '读不到' })
+            })
+          })
+        return function () { alive = false }
+      }, [s.trashRev])
 
         // ★ 拖动改分组（2026-10-24 主人要求「我要能自由拖动改分组」）★
         //   只调一个主机端点 ✓ 主机端只改 .sessions/*.json 的 id 数组 ✓
@@ -1264,6 +1473,81 @@
           } else {
             ccvToast('已删除《' + title + '》，已切回清单', 'ccv-doc-deleted')
           }
+        }
+        // ★ 回收站交互（2026-11-30）★
+        //   进入回收站 = 清单区域整块替换；操作成功先本地摘行、计数减一，再后台刷新一次。
+        var openTrash = function () {
+          if (!s.trashN) return
+          setS(function (p) {
+            return Object.assign({}, p, {
+              trashView: true, trashLoading: true, emptyAsk: false, emptyErr: '',
+              trashRev: (p.trashRev || 0) + 1,
+            })
+          })
+        }
+        var closeTrash = function () {
+          setS(function (p) { return Object.assign({}, p, { trashView: false, emptyAsk: false, emptyErr: '' }) })
+        }
+        // 单行操作成功：移除该行 + 计数减 1；恢复成功顺带作废清单缓存（回去就能看到它）
+        var onTrashDone = function (action, item, d) {
+          var key = (item && item.key) || ''
+          var title = (item && item.title) || key
+          setS(function (p) {
+            var left = (p.trash || []).filter(function (x) { return x && x.key !== key })
+            return Object.assign({}, p, {
+              trash: left, trashN: left.length, emptyAsk: false,
+              trashRev: (p.trashRev || 0) + 1,
+            })
+          })
+          ccvGroupsCache = { at: 0, data: null, err: '' }
+          setS(function (p) { return Object.assign({}, p, { rev: (p.rev || 0) + 1 }) })
+          if (action === 'restore') {
+            ccvToast('已恢复《' + title + '》', 'ccv-doc-restored')
+            ccvLog('回收站恢复：' + title + ' → ' + ((d && d.path) || ''))
+          } else {
+            ccvToast('已永久删除《' + title + '》', 'ccv-doc-purged')
+            ccvLog('回收站永久删除：' + title + ' ｜ 原文件' + (d && d.deletedFile ? '已删除' : '未删除'))
+          }
+        }
+        var startEmpty = function () {
+          setS(function (p) { return Object.assign({}, p, { emptyAsk: true, emptyErr: '' }) })
+        }
+        var cancelEmpty = function () {
+          setS(function (p) { return Object.assign({}, p, { emptyAsk: false, emptyErr: '' }) })
+        }
+        var doEmptyTrash = function () {
+          if (s.emptyBusy) return
+          setS(function (p) { return Object.assign({}, p, { emptyBusy: true, emptyErr: '' }) })
+          fetch('/api/canvas/trash/empty', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ confirm: true }),
+            cache: 'no-store',
+          })
+            .then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d } }) })
+            .then(function (x) {
+              var d = x && x.d
+              if (!d || d.ok !== true) {
+                var msg = (d && d.error) || ('宿主返回 HTTP ' + (x && x.status))
+                setS(function (p) { return Object.assign({}, p, { emptyBusy: false, emptyErr: String(msg) }) })
+                ccvLog('清空回收站失败 ✗ ' + msg)
+                return
+              }
+              ccvGroupsCache = { at: 0, data: null, err: '' }
+              setS(function (p) {
+                return Object.assign({}, p, {
+                  trash: [], trashN: 0, trashLoading: false, emptyAsk: false, emptyBusy: false,
+                  emptyErr: '', trashRev: (p.trashRev || 0) + 1, rev: (p.rev || 0) + 1,
+                })
+              })
+              ccvToast('已清空回收站', 'ccv-doc-trash-empty')
+              ccvLog('清空回收站：' + ((d && d.removed) || 0) + ' 条')
+            })
+            .catch(function (e) {
+              setS(function (p) {
+                return Object.assign({}, p, { emptyBusy: false, emptyErr: '请求失败：' + ((e && e.message) || '网络错误') })
+              })
+            })
         }
         var card = { border: '1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.3))', borderRadius: '8px', padding: '10px 12px', marginBottom: '8px' }
         var dim = { color: 'var(--dsw-alias-label-secondary,#6b7280)', fontSize: '12px', lineHeight: 1.6 }
@@ -1384,6 +1668,80 @@
                   return h(CcvRow, { key: c.id, canvas: c, sessionId: sessionId, groupSid: g.sid, onDeleted: onDocDeleted })   // ← 组件调用 ✓
                 })))
           })
+          // 正文内容：回收站视图整块替换清单（返回清单的按钮在表头上，文案「←」）
+          var bodyKids
+          if (s.trashView) {
+            bodyKids = [
+              h('div', {
+                key: 'trash-top',
+                style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '3px 10px 6px' },
+              },
+                h('span', {
+                  style: { flex: '1 1 auto', minWidth: 0, fontSize: '12px', color: 'var(--dsw-alias-label-tertiary,#6b7280)' },
+                }, s.trashLoading ? '读取中…' : (s.trashN + ' 项 · 删除的文件会先放在这里')),
+                h('button', {
+                  type: 'button',
+                  'data-ccv-doc-trash-empty': s.emptyAsk ? 'confirm' : 'start',
+                  disabled: !s.trashN || s.emptyBusy,
+                  onClick: s.emptyAsk ? doEmptyTrash : startEmpty,
+                  title: '永久清空回收站',
+                  style: Object.assign(ccvTrashBtnStyle(true), {
+                    opacity: (!s.trashN || s.emptyBusy) ? 0.55 : 1,
+                  }),
+                }, s.emptyBusy ? '清空中…' : '清空回收站')),
+              s.emptyAsk ? h('div', {
+                key: 'trash-empty-ask',
+                'data-ccv-doc-trash-empty-ask': '1',
+                style: Object.assign({}, CCV_ROW_BASE, {
+                  flexWrap: 'wrap', rowGap: '4px',
+                  background: 'var(--dsw-alias-bg-layer-2,rgba(128,128,128,.10))',
+                }),
+              },
+                h('span', { style: { flex: '1 1 100%', fontSize: '12px', lineHeight: 1.5 } },
+                  '清空回收站？回收站里的文件会被永久删除（外部文件的原文件不受影响）'),
+                s.emptyErr ? h('span', {
+                  'data-ccv-doc-trash-error': 'empty',
+                  style: { flex: '1 1 100%', fontSize: '12px', lineHeight: 1.5, color: 'var(--dsw-alias-state-error-primary,#d33)' },
+                }, '清空失败：' + s.emptyErr) : null,
+                h('button', {
+                  type: 'button', 'data-ccv-doc-trash-empty-ok': '1',
+                  disabled: s.emptyBusy,
+                  onClick: doEmptyTrash,
+                  style: Object.assign(ccvTrashBtnStyle(true), {
+                    marginLeft: 'auto', opacity: s.emptyBusy ? 0.6 : 1,
+                  }),
+                }, s.emptyBusy ? '清空中…' : '清空'),
+                h('button', {
+                  type: 'button', 'data-ccv-doc-trash-empty-cancel': '1',
+                  onClick: cancelEmpty,
+                  style: ccvTrashBtnStyle(false),
+                }, '取消')) : null,
+              s.trashErr ? h('div', {
+                key: 'trash-err',
+                style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary,#d33)' },
+              }, '读回收站失败：' + s.trashErr) : null,
+              h('div', { key: 'trash-list', 'data-ccv-doc-trash-view': '1' },
+                (s.trash || []).map(function (it, idx) {
+                  return h(CcvTrashRow, { key: (it && it.key) || ('trash-' + idx), item: it, onDone: onTrashDone })
+                })),
+              !s.trashLoading && !s.trashN ? h('div', {
+                key: 'trash-empty',
+                'data-ccv-doc-trash-empty-state': '1',
+                style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary,#6b7280)' },
+              }, '回收站是空的') : null,
+            ]
+          } else {
+            bodyKids = [
+              !sessionId ? h('div', { key: 'sid-warn', style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary,#d33)' } },
+                '⚠ 这个标签页没拿到 sessionId，点了会打不开（已记日志）') : null,
+              s.err ? h('div', { key: 'list-err', style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary,#d33)' } },
+                '读清单失败：' + s.err) : null,
+              // 官方 .note：没有内容时的说明行 ✓
+              !s.loading && !model.total ? h('div', { key: 'list-empty', style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary,#6b7280)' } },
+                '还没有话布文档') : null,
+              rows,
+            ]
+          }
           return h('div', {
             style: {
               boxSizing: 'border-box', height: '100%', minHeight: 0,
@@ -1404,17 +1762,17 @@
             },
               h('button', {
                 type: 'button',
-                onClick: function () { go('home') },
-                title: '返回功能页',
+                onClick: function () { if (s.trashView) { closeTrash(); return } go('home') },
+                title: s.trashView ? '返回清单' : '返回功能页',
                 // 官方 .tool：28×28 / 圆角 sm / 悬停才有底色 ✓
                 style: {
-                  width: '28px', height: '28px', flex: 'none',
+                  width: s.trashView ? 'auto' : '28px', height: '28px', flex: 'none',
                   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                  padding: '6px', lineHeight: 1,
+                  padding: s.trashView ? '0 6px 0 2px' : '6px', lineHeight: 1,
                   background: '0 0', border: 'none', cursor: 'pointer',
                   borderRadius: 'var(--dsw-radius-sm,4px)',
                   color: 'var(--dsw-alias-label-secondary,#8b8b8b)',
-                  fontSize: '15px',
+                  fontSize: s.trashView ? '13px' : '15px',
                 },
                 onMouseEnter: function (e) {
                   try {
@@ -1428,14 +1786,52 @@
                     e.currentTarget.style.background = '0 0'
                   } catch (_) {}
                 },
-              }, '‹'),
-              h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '话布文档'),
-              h('span', {
-                style: {
-                  marginLeft: 'auto', paddingRight: '4px', flex: 'none',
-                  fontSize: '12px', color: 'var(--dsw-alias-label-tertiary,#6b7280)',
-                },
-              }, (s.loading ? '读取中…' : (model.total + ' 篇')))),
+              }, s.trashView ? '← 返回清单' : '‹'),
+              h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                s.trashView ? '回收站' : '话布文档'),
+              // ★ 清单标题栏右侧：🗑 回收站（N）—— 0 条时禁用/灰（2026-11-30）★
+              //   回收站视图里位置换成条目数，不再重复放入口
+              s.trashView
+                ? h('span', {
+                  style: {
+                    marginLeft: 'auto', paddingRight: '4px', flex: 'none',
+                    fontSize: '12px', color: 'var(--dsw-alias-label-tertiary,#6b7280)',
+                  },
+                }, s.trashLoading ? '读取中…' : (s.trashN + ' 项'))
+                : [
+                  h('span', {
+                    key: 'doc-count',
+                    style: {
+                      marginLeft: 'auto', paddingRight: '6px', flex: 'none',
+                      fontSize: '12px', color: 'var(--dsw-alias-label-tertiary,#6b7280)',
+                    },
+                  }, (s.loading ? '读取中…' : (model.total + ' 篇'))),
+                  h('button', {
+                    key: 'trash-entry',
+                    type: 'button',
+                    'data-ccv-doc-trash-open': '1',
+                    disabled: !s.trashN,
+                    onClick: openTrash,
+                    title: s.trashN ? '打开回收站（恢复 / 永久删除 / 清空）' : '回收站是空的',
+                    style: {
+                      flex: 'none', height: '24px', padding: '0 8px',
+                      display: 'inline-flex', alignItems: 'center',
+                      background: '0 0',
+                      border: '.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.4))',
+                      borderRadius: 'var(--dsw-radius-sm,4px)',
+                      color: s.trashN ? 'var(--dsw-alias-label-primary,#1a1a1a)' : 'var(--dsw-alias-label-tertiary,#6b7280)',
+                      fontSize: '12px', lineHeight: '22px',
+                      cursor: s.trashN ? 'pointer' : 'default',
+                      opacity: s.trashN ? 1 : 0.55,
+                    },
+                    onMouseEnter: function (e) {
+                      try { if (s.trashN) e.currentTarget.style.background = 'var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))' } catch (_) {}
+                    },
+                    onMouseLeave: function (e) {
+                      try { e.currentTarget.style.background = '0 0' } catch (_) {}
+                    },
+                  }, '🗑 回收站（' + s.trashN + '）'),
+                ]),
             // ── 正文（官方 .body ✓ 内缩 8px，行自己带 5px 10px 内距）──
             h('div', {
               style: {
@@ -1443,18 +1839,7 @@
                 marginRight: '2px', padding: '8px 0 8px 8px',
                 scrollbarGutter: 'stable',
               },
-            },
-              !sessionId ? h('div', {
-                style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary,#d33)' },
-              }, '⚠ 这个标签页没拿到 sessionId，点了会打不开（已记日志）') : null,
-              s.err ? h('div', {
-                style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-state-error-primary,#d33)' },
-              }, '读清单失败：' + s.err) : null,
-              // 官方 .note：没有内容时的说明行 ✓
-              !s.loading && !model.total ? h('div', {
-                style: { padding: '3px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary,#6b7280)' },
-              }, '还没有话布文档') : null,
-              rows))
+            }, bodyKids))
     }
 
     // ─── 预取：进标签页就拉清单（不等点开二级页）—— 由壳的 ccvPrefetchAll 调用 ───

@@ -262,6 +262,46 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       httpJson(res, r)
     } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
   }}))
+  // ─── 回收站（2026-11-30 主人：「点叉进回收站，回收站里能恢复、永久删除、清空」）──
+  //   四条路由全部薄封装 → 实现在 05-mutations.js（一处代码，测试也直接测那些函数）
+  //   GET  /api/canvas/trash            → { ok:true, items:[{key,title,kind,deletedAt,size,id}] }
+  //   POST /api/canvas/trash/restore    { key } → { ok:true, id, title, path }
+  //   POST /api/canvas/trash/purge      { key } → { ok:true, key, deletedFile:true|false }
+  //   POST /api/canvas/trash/empty      { confirm:true } → { ok:true, removed:N }
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash', handler: async (req, res) => {
+    try {
+      if (req.method !== 'GET') { httpError(res, 405, { ok: false, error: '只收 GET' }); return }
+      const items = listTrashItems()
+      httpJson(res, { ok: true, items: items, total: items.length })
+    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
+  }}))
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash/restore', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = await restoreTrashItem(body && body.key)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash/purge', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = purgeTrashItem(body && body.key)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/trash/empty', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = emptyTrash(body && body.confirm)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
   // GET /api/canvas/changes?since=N —— 画布端轮询「AI 刚改了哪儿」
   // 为什么用轮询而不是推送：客户端已经有现成的取数习惯（读文档、报日志都是普通请求），
   // 加一条推送通道要新增一套连接生命周期管理，收益不值当。
