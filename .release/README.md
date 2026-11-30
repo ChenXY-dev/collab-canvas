@@ -5,11 +5,16 @@
 
 ## 角色
 
-| 会话 | 职责 | 允许做的事 |
-|---|---|---|
-| 总监（本会话） | 审查、合并、发版、回滚 | 合并分支、`tools/release.cjs`、打 tag、改部署 |
-| 开发会话 A/B | 各自功能开发 | 改自己的源码、跑自己那份测试、写交接单 |
-| 主人 | 定需求、点验收 | — |
+| 会话 | 职责 | 允许做的事 | 禁止 |
+|---|---|---|---|
+| 总监（本会话） | **本地**：审查、合并、发版、回滚 | 合并、`tools/release.cjs`、打**本地** tag、改部署、重启宿主 | **push / 碰远端 / 动 GitHub** |
+| GitHub 管理会话 | 远端仓库：push、PR、Release、镜像、Actions | fetch / push / 打远端 tag / 发 Release | 改部署目录 / deploy / 重启宿主 |
+| 开发会话 A/B | 各自功能开发 | 改自己的源码、跑自己那份测试、写交接单 | deploy / 打 tag / 重启 / push / `git add -A` |
+| 主人 | 定需求、点验收 | — | — |
+
+> 本地 ↔ 远端分界（2026-11-30 主人定）：`origin` = `github.com/godchen520/collab-canvas`。
+> 总监只 commit / 打**本地** tag；**推不推、什么时候推，由 GitHub 管理会话决定**。
+> 它要推什么，看 `git log origin/main..main` 与 `.release/LOG.md`。
 
 ## 开发会话：做完一个功能要做的三件事
 

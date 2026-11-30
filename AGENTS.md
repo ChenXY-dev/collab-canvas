@@ -7,9 +7,18 @@
 
 | 会话 | 职责 | 可以做 | 绝对不要做 |
 |---|---|---|---|
-| **总监**（会话名 lead） | 审查、合并、发版、回滚 | 跑测试、合并、`node tools/release.cjs`、打 tag、deploy、重启宿主 | 越过测试直接发版 |
-| **UI 话布开发** | `src/features/ui-canvas/**`、`lib/ui/**`、`src/client/features/ui-canvas-v2.js` | 改自己这些文件、`node tools/test-all.cjs`、写交接单 | deploy / 打 tag / 重启宿主 / `git add -A` |
+| **总监**（会话名 lead） | **只管本地**：审查、合并、发版、回滚 | 跑测试、合并、`node tools/release.cjs`、打**本地** tag、deploy、重启宿主 | push / 改远端 / 动 GitHub；越过测试直接发版 |
+| **GitHub 管理会话**（专门的一个会话） | 远端仓库：push、PR、Release、镜像、Actions | fetch / push / 打远端 tag / 发 Release | 改本地部署目录 / deploy / 重启宿主 |
+| **UI 话布开发** | `src/features/ui-canvas/**`、`lib/ui/**`、`src/client/features/ui-canvas-v2.js` | 改自己这些文件、`node tools/test-all.cjs`、写交接单 | deploy / 打 tag / 重启宿主 / `git add -A` / push |
 | **话布文档开发** | `src/features/doc-canvas/**`、`lib/viewer-md.js`、`lib/doc-model.js`、`lib/ccv-logic.js`、`lib/selref.js`、`src/client/features/doc-canvas.js` | 同上 | 同上 |
+
+### 本地 ↔ 远端的边界（2026-11-30 主人定）
+
+- **总监会话只碰本地 git**：commit / 本地 tag / 本地分支 / 本地部署。**永不 push**（`origin` = `github.com/godchen520/collab-canvas`）
+- 远端的一切（push、PR、Release 说明、Actions、README 的 GitHub 展示）归 **GitHub 管理会话**
+- 总监发版时打的 tag 是**本地 tag**；是否推到远端由 GitHub 会话决定
+- 交接方式仍然是文件：`.release/LOG.md` 记录每次发版的 tag 与提交；
+  GitHub 会话要推什么，看 `git log origin/main..main` + `.release/LOG.md` 即可
 
 ## 开发会话的标准收尾（三步，缺一不可）
 
