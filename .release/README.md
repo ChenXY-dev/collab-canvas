@@ -1,0 +1,56 @@
+# 发版与交接协议（2026-11-30 定）
+
+三个会话共用一个仓库（`DSH Collab Doc`）和一个部署点（DSH profile 的 `collab-canvas` 副本）。
+**部署点只有一个 → 发版必须单点**，由「共创话布总监」会话统一发。
+
+## 角色
+
+| 会话 | 职责 | 允许做的事 |
+|---|---|---|
+| 总监（本会话） | 审查、合并、发版、回滚 | 合并分支、`tools/release.cjs`、打 tag、改部署 |
+| 开发会话 A/B | 各自功能开发 | 改自己的源码、跑自己那份测试、写交接单 |
+| 主人 | 定需求、点验收 | — |
+
+## 开发会话：做完一个功能要做的三件事
+
+```bash
+# ① 只提交自己改过的文件（**绝对不要** git add -A：仓库里有别的项目的改动）
+git add src/features/xxx tools/test-xxx.cjs
+git commit -m "[rel] <一句话说明>"
+
+# ② 跑全量测试（红了别交）
+node tools/test-all.cjs
+
+# ③ 写交接单（自动带上 HEAD、改动文件、测试结果）
+node tools/release-request.cjs <会话名> -m "<这次做了什么>"
+```
+
+交接单落在 `.release/queue/<时间戳>-<会话名>.md`。**文件就是消息** —— 总监发版时会扫这个目录。
+
+## 总监：发版一条命令
+
+```bash
+node tools/release.cjs --check     # 干跑：只看能不能发（不构建、不部署、不打 tag）
+node tools/release.cjs             # 真发版：测试 → 构建 → 部署 → 校验 → 打 tag → 记录
+node tools/release.cjs --restart   # 额外重启宿主（改了 src/features/** 的接口/路由时必须）
+```
+
+发版脚本会：
+1. 预检：**只允许干净的工作区**（本插件相关的 `src/ lib/ dist/ tools/ docs/ canvas-docs/` 之外的文件不计）
+2. 扫 `.release/queue/*.md`，把要发的交接单列出来
+3. `node tools/test-all.cjs`（32 份）+ `node tools/build.cjs` + `node tools/build-client.cjs`
+4. `node tools/deploy.cjs` + `node tools/verify-all.cjs`
+5. 打 tag `release-YYYYMMDD-N`，写 `.release/LOG.md`，把交接单挪进 `.release/done/`
+
+## 冲突与顺序
+
+- 两个会话改了**同一个文件** → 总监合并前先跑全量测试，红的那份打回重写；不猜谁的意图。
+- 会话之间不要互相 `git checkout` / `git reset`（共享工作区，会清掉别人的改动）。
+- 仓库里有无关项目的改动（`numberlink-web/` 等）→ **谁都不许 `git add -A`**。
+- 发版窗口：一次发版只带一个批次；发版过程中别的会话只提交到自己的文件，别改 `dist/`。
+
+## 为什么不能各发各的
+
+部署目录只有一份（`E:\DeepSeek Harness\.dsh\profiles\web\node_modules\collab-canvas`）。
+两个会话同时 `deploy` → 后写的覆盖先写的，且 `dist/host.js` 与 `lib/client.js` 可能来自不同批次（错配）。
+所以：**开发会话永远不 deploy、不打 tag、不重启宿主**，这些只由总监做。

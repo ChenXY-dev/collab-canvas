@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>顶栏改版·四个预案</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#fff; --line:#e5e8ee; --line2:#d7dce5;
+    --ink:#15171a; --ink2:#5b6472; --ink3:#8b94a3;
+    --brand:#2f6fed; --brandink:#fff;
+    --hover:#eef2f8; --ok:#1a7f37;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#eceff3;color:var(--ink);
+    font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+  .wrap{width:1400px;margin:0 auto;padding:18px 0 26px}
+  h1{font-size:15px;margin:0 0 4px 18px;font-weight:600}
+  .sub{margin:0 0 14px 18px;color:var(--ink2);font-size:12px}
+  .plan{margin:0 0 16px 0;background:var(--panel);border:1px solid var(--line2);
+    border-radius:10px;overflow:hidden;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+  .tag{display:flex;align-items:center;gap:10px;padding:7px 12px;background:#fafbfc;
+    border-bottom:1px solid var(--line);font-size:12px;color:var(--ink2)}
+  .tag b{color:var(--ink);font-size:12.5px}
+  .tag .h{color:var(--ink3)}
+  .app{display:flex;flex-direction:column;background:var(--bg)}
+
+  /* 通用条 */
+  .bar{display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--panel);
+    border-bottom:1px solid var(--line);flex-wrap:nowrap;overflow:hidden;height:42px}
+  .btn{height:26px;padding:0 9px;border:1px solid var(--line2);background:#fff;border-radius:7px;
+    font-size:12px;color:var(--ink);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  .btn.primary{background:var(--ink);border-color:var(--ink);color:#fff}
+  .btn.ghost{border-color:transparent;background:transparent;color:var(--ink2)}
+  .sel{height:26px;padding:0 9px;border:1px solid var(--line2);border-radius:7px;display:inline-flex;
+    align-items:center;gap:6px;font-size:12px;background:#fff;white-space:nowrap}
+  .sel b{font-weight:600}
+  .sep{width:1px;height:18px;background:var(--line);margin:0 2px;flex:0 0 auto}
+  .sp{flex:1}
+  .ok{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--ok);white-space:nowrap}
+  .ok i{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block}
+  .caption{font-size:11.5px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ico{width:26px;height:26px;border:1px solid var(--line2);border-radius:7px;display:inline-flex;
+    align-items:center;justify-content:center;font-size:13px;color:var(--ink2);background:#fff}
+
+  /* 内容区示意 */
+  .body{display:flex;height:118px;min-height:0}
+  .left{width:212px;border-right:1px solid var(--line);background:var(--panel);padding:6px 8px}
+  .left .lh{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ink3);padding:2px 2px 6px}
+  .left .lh b{color:var(--ink2);font-size:11.5px;font-weight:600}
+  .prow{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px;font-size:12px;color:var(--ink2)}
+  .prow.on{background:#eef3ff;color:var(--brand);font-weight:600}
+  .prow .k{width:8px;height:10px;border:1.4px solid currentColor;border-radius:2px;opacity:.6}
+  .mid{flex:1;position:relative;background:
+      linear-gradient(#eef1f5 1px,transparent 1px) 0 0/100% 26px,
+      linear-gradient(90deg,#eef1f5 1px,transparent 1px) 0 0/26px 100%,var(--bg);
+      display:flex;align-items:center;justify-content:center}
+  .paper{width:126px;height:96px;background:#fff;border-radius:5px;border:1px solid #e6e9ee;
+    box-shadow:0 6px 18px rgba(16,24,40,.10)}
+  .float{position:absolute;background:rgba(255,255,255,.92);border:1px solid var(--line2);
+    border-radius:6px;padding:2px 7px;font-size:11px;color:var(--ink2)}
+  .float.tl{left:8px;top:8px}
+  .float.br{right:8px;bottom:8px;font-variant-numeric:tabular-nums}
+  .right{width:150px;border-left:1px solid var(--line);background:var(--panel);padding:8px 10px;
+    font-size:11.5px;color:var(--ink3)}
+  .right .r1{color:var(--ink2);margin-bottom:6px}
+  .right .box{height:18px;border:1px solid var(--line);border-radius:5px;margin-bottom:5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>顶栏改版 · 四个预案</h1>
+  <p class="sub">同样的内容，不同的排法。灰色条 = 现在多出来的那排；下面的说明写了每个方案省多少、代价是什么。</p>
+
+  <!-- 现状 -->
+  <div class="plan">
+    <div class="tag"><b>现状</b><span class="h">3 排 · 项目名出现两次 · 挤掉画布高度约 68px</span></div>
+    <div class="app">
+      <div class="bar">
+        <span class="caption">项目</span>
+        <span class="sel">示例设计（3 页） ▾</span>
+        <span class="ico">⋯</span>
+        <span class="btn">＋ 新建项目…</span>
+        <span class="sp"></span>
+      </div>
+      <div class="bar" style="background:#f3f5f8">
+        <b style="font-size:12.5px">示例设计</b>
+        <span class="caption">3 个页面</span>
+        <span class="sp"></span>
+        <span class="btn primary">＋ 页面</span>
+        <span class="btn">导出 JSON</span><span class="btn">导出 HTML</span>
+        <span class="btn ghost">撤销</span><span class="btn ghost">重做</span>
+        <span class="ok"><i></i>已保存</span>
+      </div>
+      <div class="bar" style="background:#f3f5f8">
+        <span class="sel">71% ▾</span>
+        <span class="caption">settings · 1920×900 · web</span>
+        <span class="sp"></span>
+      </div>
+      <div class="body"><div class="left"><div class="lh"><b>页面</b></div>
+        <div class="prow on"><span class="k"></span>settings</div></div>
+        <div class="mid"><div class="paper"></div></div>
+        <div class="right"><div class="r1">页面</div><div class="box"></div><div class="box"></div></div></div>
+    </div>
+  </div>
+
+  <!-- A -->
+  <div class="plan">
+    <div class="tag"><b>预案 A · 两排合并</b><span class="h">省 1 排 · 项目名只出现一次 · 导出合并成下拉</span></div>
+    <div class="app">
+      <div class="bar">
+        <span class="sel">示例设计 ▾</span>
+        <span class="ico">⋯</span>
+        <span class="btn">＋ 项目</span>
+        <span class="sep"></span>
+        <span class="btn primary">＋ 页面</span>
+        <span class="btn">导出 ▾</span>
+        <span class="btn ghost">撤销</span><span class="btn ghost">重做</span>
+        <span class="ok"><i></i>已保存</span>
+        <span class="sp"></span>
+        <span class="sel">71% ▾</span>
+        <span class="caption">400×900 · ios</span>
+      </div>
+      <div class="body"><div class="left"><div class="lh"><b>页面</b></div>
+        <div class="prow on"><span class="k"></span>settings</div><div class="prow"><span class="k"></span>main</div></div>
+        <div class="mid"><div class="paper"></div></div>
+        <div class="right"><div class="r1">页面</div><div class="box"></div><div class="box"></div></div></div>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="plan">
+    <div class="tag"><b>预案 B · 一排 + 画布浮层</b><span class="h">省 2 排 · 页面信息/缩放浮在画布上 · 最像 Figma</span></div>
+    <div class="app">
+      <div class="bar">
+        <span class="sel">示例设计 ▾</span>
+        <span class="ico">⋯</span>
+        <span class="btn primary">＋ 页面</span>
+        <span class="btn">导出 ▾</span>
+        <span class="btn ghost">撤销</span><span class="btn ghost">重做</span>
+        <span class="ok"><i></i>已保存</span>
+        <span class="sp"></span>
+      </div>
+      <div class="body"><div class="left"><div class="lh"><b>页面</b></div>
+        <div class="prow on"><span class="k"></span>settings</div></div>
+        <div class="mid">
+          <div class="float tl">settings · 400×900 · ios</div>
+          <div class="paper"></div>
+          <div class="float br">71% ▾</div>
+        </div>
+        <div class="right"><div class="r1">页面</div><div class="box"></div><div class="box"></div></div></div>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="plan">
+    <div class="tag"><b>预案 C · 一排 + 图标化</b><span class="h">省 2 排 · 按钮变图标，文字进 tooltip · 空间最省</span></div>
+    <div class="app">
+      <div class="bar">
+        <span class="sel">示例设计 ▾</span>
+        <span class="ico">＋</span>
+        <span class="sep"></span>
+        <span class="btn primary">＋ 页面</span>
+        <span class="ico">⇩</span>
+        <span class="ico">↶</span><span class="ico">↷</span>
+        <span class="ok"><i></i></span>
+        <span class="sp"></span>
+        <span class="caption">400×900 · ios</span>
+        <span class="sel">71% ▾</span>
+      </div>
+      <div class="body"><div class="left"><div class="lh"><b>页面</b></div>
+        <div class="prow on"><span class="k"></span>settings</div></div>
+        <div class="mid"><div class="paper"></div></div>
+        <div class="right"><div class="r1">页面</div><div class="box"></div><div class="box"></div></div></div>
+    </div>
+  </div>
+
+  <!-- D -->
+  <div class="plan">
+    <div class="tag"><b>预案 D · 项目搬进左栏（推荐）</b><span class="h">省 2 排 · 顶栏只留画布工具 · 「项目 → 页面」连成一条线</span></div>
+    <div class="app">
+      <div class="bar">
+        <span class="btn primary">＋ 页面</span>
+        <span class="btn">导出 ▾</span>
+        <span class="btn ghost">撤销</span><span class="btn ghost">重做</span>
+        <span class="ok"><i></i>已保存</span>
+        <span class="sp"></span>
+        <span class="sel">71% ▾</span>
+      </div>
+      <div class="body">
+        <div class="left">
+          <div class="lh"><b>示例设计</b><span>▾</span><span style="margin-left:auto">⋯ ＋</span></div>
+          <div class="prow on"><span class="k"></span>settings</div>
+          <div class="prow"><span class="k"></span>main</div>
+          <div class="prow"><span class="k"></span>login</div>
+        </div>
+        <div class="mid">
+          <div class="float tl">settings · 1920×900 · web</div>
+          <div class="paper"></div>
+        </div>
+        <div class="right"><div class="r1">页面</div><div class="box"></div><div class="box"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
