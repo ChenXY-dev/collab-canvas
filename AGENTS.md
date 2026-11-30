@@ -1,0 +1,67 @@
+# 共创话布插件 · 会话协作约定
+
+> 这份文件会被 DSH 当作「工作区指令」自动读进每个会话的上下文。
+> 三个会话（总监 / UI 话布开发 / 话布文档开发）共用这一个仓库和一个部署点，所以下面几条是硬规矩。
+
+## 我是谁（先看自己在哪个会话里）
+
+| 会话 | 职责 | 可以做 | 绝对不要做 |
+|---|---|---|---|
+| **总监**（会话名 lead） | 审查、合并、发版、回滚 | 跑测试、合并、`node tools/release.cjs`、打 tag、deploy、重启宿主 | 越过测试直接发版 |
+| **UI 话布开发** | `src/features/ui-canvas/**`、`lib/ui/**`、`src/client/features/ui-canvas-v2.js` | 改自己这些文件、`node tools/test-all.cjs`、写交接单 | deploy / 打 tag / 重启宿主 / `git add -A` |
+| **话布文档开发** | `src/features/doc-canvas/**`、`lib/viewer-md.js`、`lib/doc-model.js`、`lib/ccv-logic.js`、`lib/selref.js`、`src/client/features/doc-canvas.js` | 同上 | 同上 |
+
+## 开发会话的标准收尾（三步，缺一不可）
+
+```bash
+# ① 只提交自己改过的文件（仓库里还有 numberlink-web 等别的项目，git add -A 会把别人的改动扫进来）
+git add <自己改的文件>
+git commit -m "[rel] <一句话说明>"
+
+# ② 全量测试必须绿（红了别交，也别指望总监帮你修）
+node tools/test-all.cjs
+
+# ③ 写交接单 —— 这就是"通知总监发版"
+node tools/release-request.cjs <你的会话名> -m "<这次做了什么>" --test <你的测试脚本> [--restart]
+```
+
+- `--restart`：改了 `src/features/**`、`src/core/**`、`src/shell/**` 里注册路由/工具/钩子的功能时才加
+- 交接单落在 `.release/queue/`，总监发版时自动扫；发完会归档到 `.release/done/`
+
+## 发版纪律
+
+1. **部署点只有一个**（DSH profile 里的 `collab-canvas` 副本）→ 只有总监发版，开发会话永远不 deploy、不打 tag、不重启宿主。
+2. **不许 `git add -A`**：工作区里可能同时有别的会话、别的项目的改动。
+3. **构建产物入库**：`dist/host.js`、`lib/client.js` 是插件运行必需（从 GitHub 安装时没有构建步骤），发版时由总监重建并一起提交。
+4. **同一文件被两个会话改** → 总监合并前先跑全量测试；红的打回，不猜意图。
+5. **测试基线**：32 份测试 / 3,000+ 断言，任何一份红都算发版失败。
+
+## 硬性技术约定（历史踩过坑）
+
+- **UI 话布 与 话布文档 必须解耦**：不许跨侧引用符号、端点、目录（守卫：`node tools/test-ui-decouple.cjs`，59 条）
+- **不硬编码视图版本号**：`lib/ui/ui-view2.js` 的 `v2-YYYY-MM-DD` 与 `src/client/features/ui-canvas-v2.js` 的 `EXPECT_VIEW2_VERSION` 必须同步；改版本要同步 3 处测试期望（`test-ui-v2-client.cjs` 两处、`test-ui-screen.cjs` 一处）
+- **渲染器（`lib/ui/ui-canvas.js`）只认字段白名单**：加字段要同时改渲染器 + 宿主校验（`UI_STORE_FIELDS_BY_TYPE`）+ 测试
+- **文件用 CRLF**（Windows 仓库），别整文件重排版，否则 diff 会淹掉真实改动
+- **PowerShell 工具坑**：内联 `node -e` 带引号极易被 PowerShell 吃掉 → 写 `.cjs` 脚本文件再跑；`Start-Process` 起的子进程会随工具调用被回收 → 重启宿主用 `tools/restart-dsh-web.ps1` + WMI 启动
+
+## 常用命令
+
+```bash
+node tools/test-all.cjs          # 全量回归（32 份）
+node tools/verify-all.cjs        # 部署后一致性校验
+node tools/build.cjs             # 构建 dist/host.js
+node tools/build-client.cjs      # 构建 lib/client.js
+node tools/deploy.cjs            # 搬到 profile（仅总监）
+node tools/release.cjs --check   # 发版干跑（仅总监）
+node tools/release.cjs [--restart]  # 发版（仅总监）
+node tools/audit-decouple.cjs    # 解耦审计（手动跑，不入 test-all）
+```
+
+## 数据目录（都不是代码，已在 .gitignore）
+
+```
+canvas-docs/     话布文档的 md + 登记表 + .sessions + .trash
+ui-projects/     UI 话布的项目/页面 JSON + .backup + .trash
+```
+
+详细协议见 `.release/README.md`；发版历史见 `.release/LOG.md`。
