@@ -107,7 +107,7 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       const all = []
       // ⚠️ 选区编辑区（type='scratch'）**不进任何清单**（2026-10-11 加）。
       //   它不是给人看的，是 AI 的工作台（规格第九节「明确不做」：不加分组、不加行）。
-      canvases.forEach((c) => { if (c && c.type !== 'scratch') all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c) }) })
+      canvases.forEach((c) => { if (c && c.type !== 'scratch') all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c), external: canvasFileIsExternal(c) }) })
       httpJson(res, { ok: true, canvases: all, activeId: activeId, scope: 'all' })
       return
     }
@@ -187,7 +187,7 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       const all = []
       canvases.forEach((c) => {
         if (!c || c.type === 'scratch') return
-        all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c), updatedAt: c.updatedAt || 0 })
+        all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c), updatedAt: c.updatedAt || 0, external: canvasFileIsExternal(c) })
       })
       httpJson(res, {
         ok: true,
@@ -241,6 +241,24 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       const r = await importCanvasFromPath(body && body.path)
       if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
       if (!r.existed) console.log('[collab-canvas] 收进话布文档:', r.id, '→', r.title)
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
+  // POST /api/canvas/delete —— body { id }，删除一篇话布文档（**安全删除**）
+  //   主人 2026-11-30：「话布文档缺少删除文档的功能」。
+  //   语义全在 05-mutations.js 的 deleteCanvasDoc 里（一处实现，RPC/工具/HTTP 共用同一套）：
+  //     · docsDir 内的文件 → 移到 canvas-docs/.trash/<YYYYMMDD-HHmmss>/，**不硬删**
+  //     · 外部导入的文件 → **只注销登记，原文件不删**（响应 fileKept:true）
+  //     · 一起清干净：canvases / 所有 .sessions/*.json 的 ids / activeId / persistMeta
+  //   状态码：200 成功；400 缺 id / 非字符串；404 找不到；405 只收 POST
+  //   ⚠️ 旧实现（11-canvas-extras.js 的 GET 版）会在"没人引用"时 unlink 原文件 ——
+  //      已删除，别再注册同名路由（webServer 对重复 exact 路由直接 throw）。
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/delete', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = await deleteCanvasDoc(body && body.id)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
       httpJson(res, r)
     } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
   }}))

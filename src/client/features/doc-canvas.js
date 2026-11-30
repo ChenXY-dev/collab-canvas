@@ -832,7 +832,13 @@
       }
       // 打开一篇话布文档 ✓（主人要的"点一下跳过去"✓）
       //   ⚠️ 失败必须**说出来** ✗ 不能静默 ✓（这一轮就是静默才查了半天 ✓）
-      function ccvOpenDoc(absPath, title, sessionId) {
+      // 「最近打开的那篇文档」——删的正好是它时，自动打开同组下一篇并提示（任务书第 4 条）
+      var ccvLastOpenedDoc = null
+      // 轻提示条（统一从公共件取；取不到就静默 —— 提示失败不能影响删除本身）
+      function ccvToast(msg, id) {
+        try { if (window.__ccvKit && window.__ccvKit.toast) window.__ccvKit.toast(msg, id) } catch (_) {}
+      }
+      function ccvOpenDoc(absPath, title, sessionId, docId) {
         var t0 = Date.now()
         var p = String(absPath || '').trim()
         if (!p) { ccvLog('打开失败：这篇没有磁盘路径（还没落盘）✗'); return }
@@ -849,6 +855,8 @@
           + '… ｜ 地址=' + addr)
         try {
           ccvCtx.sidebarRight.openResource(addr)
+          // 记住「最近打开的」是哪一篇：删除它时要自动打开同组下一篇并提示（任务书第 4 条）
+          if (docId) ccvLastOpenedDoc = { id: String(docId), path: p, title: title || '', sid: sessionId || '', at: Date.now() }
           ccvLog('已请求打开文档 ✓ ' + (title || '') + ' ｜ 调用耗时 ' + (Date.now() - t0) + 'ms')
         } catch (e) {
           // 官方注释：地址不合法 / 没人认领 → 抛异常（那是接线错误）
@@ -893,8 +901,111 @@
         var canOpen = !!String(fp).trim()
         var hover = React.useState(false)      // ← 组件顶层 ✓ 合法 ✓
         var hv = hover[0], setHv = hover[1]
+        // 删除确认条：null = 正常行；{ busy } = 就地确认。**不用 window.confirm**（任务书）
+        var cfBox = React.useState(null)
+        var cf = cfBox[0], setCf = cfBox[1]
+        var delErrBox = React.useState('')
+        var delErr = delErrBox[0], setDelErr = delErrBox[1]
+        var stopEv = function (e) {
+          try { e.stopPropagation(); e.preventDefault() } catch (_) {}
+        }
+        var startDel = function (e) {
+          stopEv(e)
+          setDelErr('')
+          setCf({ busy: false })
+        }
+        var cancelDel = function (e) {
+          stopEv(e)
+          setCf(null)
+          setDelErr('')
+        }
+        // 真删：POST /api/canvas/delete —— 宿主负责移回收站 / 外部文件只注销
+        var doDel = function (e) {
+          stopEv(e)
+          if (cf && cf.busy) return
+          setCf({ busy: true })
+          var delTitle = c.title || c.id || ''
+          fetch('/api/canvas/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: c.id }),
+            cache: 'no-store',
+          })
+            .then(function (r) {
+              return r.json().then(function (d) { return { status: r.status, d: d } })
+            })
+            .then(function (x) {
+              var d = x && x.d
+              if (!d || d.ok !== true) {
+                var msg = (d && d.error) || ('宿主返回 HTTP ' + (x && x.status))
+                setCf({ busy: false })
+                setDelErr(String(msg))
+                ccvLog('删除失败 ✗ ' + delTitle + ' ｜ ' + msg)
+                return
+              }
+              ccvLog('已删除：' + delTitle + ' ｜ ' + (d.movedTo ? ('移到 ' + d.movedTo) : (d.fileKept ? '外部文件只注销（原文件保留）' : '只注销登记')))
+              try { draftDrop(c.id) } catch (_) {}
+              setCf(null)
+              // 成功 → 交给清单层：清缓存 + 立刻从当前数据里摘掉 + 刷新
+              if (props && typeof props.onDeleted === 'function') props.onDeleted(c, d, props.groupSid || '')
+            })
+            .catch(function (e2) {
+              setCf({ busy: false })
+              setDelErr('请求失败：' + ((e2 && e2.message) || '网络错误'))
+              ccvLog('删除请求失败 ✗ ' + delTitle + ' ｜ ' + ((e2 && e2.message) || ''))
+            })
+        }
+        // 就地确认条：点 ✕ 后这一行自己变成确认条，不再弹窗 ✓
+        //   文案必须说清文件去哪了：内部文件 → canvas-docs/.trash/；
+        //   外部文件 → 只注销登记，**不会删除原文件**（任务书第 5 条）
+        if (cf) {
+          var confirmText = (c.external === true)
+            ? ('删除《' + (c.title || c.id) + '》？这是外部文件：只注销登记，不会删除原文件。')
+            : ('删除《' + (c.title || c.id) + '》？文件会移到 canvas-docs/.trash/（外部文件只注销，不删）')
+          return h('div', {
+            'data-ccv-doc-delete-box': c.id,
+            style: Object.assign({}, CCV_ROW_BASE, {
+              flexWrap: 'wrap', rowGap: '4px',
+              background: 'var(--dsw-alias-bg-layer-2,rgba(128,128,128,.10))',
+            }),
+            onClick: function (e) { try { e.stopPropagation() } catch (_) {} },
+          },
+            h('span', {
+              style: { flex: '1 1 100%', minWidth: 0, fontSize: '12px', lineHeight: 1.5, color: 'var(--dsw-alias-label-primary,#1a1a1a)' },
+            }, confirmText),
+            delErr ? h('span', {
+              'data-ccv-doc-delete-error': c.id,
+              style: { flex: '1 1 100%', fontSize: '12px', lineHeight: 1.5, color: 'var(--dsw-alias-state-error-primary,#d33)' },
+            }, '删除失败：' + delErr) : null,
+            h('button', {
+              type: 'button', 'data-ccv-doc-delete-ok': c.id,
+              disabled: !!cf.busy,
+              onClick: doDel,
+              style: {
+                marginLeft: 'auto', flex: 'none',
+                height: '22px', padding: '0 10px',
+                fontSize: '12px', lineHeight: '22px',
+                color: 'var(--dsw-alias-bg-overlay,#fff)',
+                background: 'var(--dsw-alias-state-error-primary,#d33)',
+                border: 'none', borderRadius: 'var(--dsw-radius-sm,4px)',
+                cursor: cf.busy ? 'default' : 'pointer', opacity: cf.busy ? 0.6 : 1,
+              },
+            }, cf.busy ? '删除中…' : '删除'),
+            h('button', {
+              type: 'button', 'data-ccv-doc-delete-cancel': c.id,
+              onClick: cancelDel,
+              style: {
+                flex: 'none', height: '22px', padding: '0 10px',
+                fontSize: '12px', lineHeight: '22px',
+                color: 'var(--dsw-alias-label-primary,#1a1a1a)',
+                background: '0 0',
+                border: '.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.4))',
+                borderRadius: 'var(--dsw-radius-sm,4px)', cursor: 'pointer',
+              },
+            }, '取消'))
+        }
         return h('div', {
-          onClick: canOpen ? function () { ccvOpenDoc(fp, c.title, sessionId) } : undefined,
+          onClick: canOpen ? function () { ccvOpenDoc(fp, c.title, sessionId, c.id) } : undefined,
           onMouseEnter: canOpen ? function () { setHv(true) } : undefined,
           onMouseLeave: canOpen ? function () { setHv(false) } : undefined,
           title: canOpen ? ('打开：' + fp + '\n（可以拖到别的分组里）') : '（还没落盘，打不开）',
@@ -925,7 +1036,34 @@
               whiteSpace: 'nowrap', textOverflow: 'ellipsis',
               minWidth: 0, overflow: 'hidden',
             },
-          }, c.title || c.id))
+          }, c.title || c.id),
+          // ★ 删除入口（2026-11-30）：悬停才现 ✕ ✓ 点它就地变成确认条（任务书第 1、2 条）★
+          //   opacity 跟随 hover —— 常显会盖住标题、还会让"点行打开"变难点
+          h('button', {
+            type: 'button',
+            'data-ccv-doc-delete': c.id,
+            title: '删除这篇文档（移到 canvas-docs/.trash/；外部文件只注销登记）',
+            'aria-label': '删除《' + (c.title || c.id) + '》',
+            onClick: startDel,
+            style: {
+              marginLeft: 'auto', flex: 'none',
+              width: '20px', height: '20px', padding: 0,
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              background: '0 0', border: 'none', cursor: 'pointer',
+              borderRadius: 'var(--dsw-radius-sm,4px)',
+              color: 'var(--dsw-alias-label-tertiary,#6b7280)',
+              fontSize: '13px', lineHeight: 1,
+              opacity: hv ? 1 : 0,          // 悬停才出现 ✓
+              pointerEvents: hv ? 'auto' : 'none',
+              transition: 'opacity .12s',
+            },
+            onMouseEnter: function (e) {
+              try { e.currentTarget.style.color = 'var(--dsw-alias-state-error-primary,#d33)' } catch (_) {}
+            },
+            onMouseLeave: function (e) {
+              try { e.currentTarget.style.color = 'var(--dsw-alias-label-tertiary,#6b7280)' } catch (_) {}
+            },
+          }, '✕'))
       }
 
     // ─── 清单数据层：按会话分组 / 缓存 / 预取（原 ccvMakeCanvasTab 区段逐字搬运）───
@@ -1024,6 +1162,37 @@
     //   open（展开态）放模块级，切回首页再进来不丢。
     var ccvDocOpenState = {}
 
+    // 从一份 list?scope=groups 数据里摘掉某篇：删除成功后**立刻**从界面消失。
+    //   ⚠️ 服务端已经删了，这里只是把"本地这一份"同步掉 —— 随后还会强制刷新拿权威数据。
+    function ccvDropDoc(data, id) {
+      if (!data || !id) return data
+      var canvases = (data.canvases || []).filter(function (x) { return x && x.id !== id })
+      var groups = (data.groups || []).map(function (g) {
+        var ids = (g.ids || []).filter(function (x) { return x !== id })
+        var activeId = (g.activeId === id) ? (ids[0] || null) : (g.activeId || null)
+        return Object.assign({}, g, { ids: ids, activeId: activeId })
+      })
+      return Object.assign({}, data, {
+        canvases: canvases,
+        groups: groups,
+        activeId: data.activeId === id ? null : data.activeId,
+      })
+    }
+    // 同组里的「下一篇」：优先后面那篇，没有就前面那篇；都没有 → null
+    function ccvNextDocInGroup(model, sid, id) {
+      var groups = (model && model.groups) || []
+      for (var i = 0; i < groups.length; i++) {
+        var g = groups[i]
+        if (!g || g.sid !== sid) continue
+        var items = g.items || []
+        for (var k = 0; k < items.length; k++) {
+          if (!items[k] || items[k].id !== id) continue
+          return items[k + 1] || items[k - 1] || null
+        }
+      }
+      return null
+    }
+
     function CcvDocsView(props) {
       var sessionId = (props && props.sessionId) || ''
       // 初始就吃缓存 ✓（第二次进二级页 = 立刻有内容 ✓ 不用等 ✓）
@@ -1073,6 +1242,28 @@
               ccvLog('拖动请求失败 ✗ ' + (e && e.message))
               setS(function (p) { return Object.assign({}, p, { rev: (p.rev || 0) + 1 }) })
             })
+        }
+        // ★ 删除成功后的收尾（2026-11-30 主人：「缺少删除文档的功能」）★
+        //   ① 清缓存：下一次一定真拉 —— 否则 20 秒缓存里那篇"删了还在"
+        //   ② 先把 id 从当前数据里摘掉：**立刻**从清单消失（不等网络往返）
+        //   ③ 删的正是「最近打开的那篇」→ 打开同组下一篇 / 退回清单，并提示「已删除《标题》」
+        var onDocDeleted = function (c, r, groupSid) {
+          var id = (c && c.id) || ''
+          var title = (c && c.title) || id
+          ccvGroupsCache = { at: 0, data: null, err: '' }
+          setS(function (p) {
+            return Object.assign({}, p, { data: ccvDropDoc(p.data, id), rev: (p.rev || 0) + 1 })
+          })
+          ccvLog('删除完成：' + title + ' ｜ ' + (r && r.movedTo ? ('回收站 ' + r.movedTo) : (r && r.fileKept ? '外部文件保留，只注销登记' : '只注销登记')))
+          var wasOpen = !!(ccvLastOpenedDoc && ccvLastOpenedDoc.id === id)
+          if (!wasOpen) { ccvToast('已删除《' + title + '》', 'ccv-doc-deleted'); return }
+          var next = ccvNextDocInGroup(model, groupSid, id)
+          if (next && next.filePath) {
+            ccvToast('已删除《' + title + '》，已打开下一篇《' + (next.title || next.id) + '》', 'ccv-doc-deleted')
+            ccvOpenDoc(next.filePath, next.title, sessionId, next.id)
+          } else {
+            ccvToast('已删除《' + title + '》，已切回清单', 'ccv-doc-deleted')
+          }
         }
         var card = { border: '1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.3))', borderRadius: '8px', padding: '10px 12px', marginBottom: '8px' }
         var dim = { color: 'var(--dsw-alias-label-secondary,#6b7280)', fontSize: '12px', lineHeight: 1.6 }
@@ -1190,7 +1381,7 @@
               head,
               h('div', { style: { paddingLeft: '18px' } },
                 g.items.map(function (c) {
-                  return h(CcvRow, { key: c.id, canvas: c, sessionId: sessionId })   // ← 组件调用 ✓
+                  return h(CcvRow, { key: c.id, canvas: c, sessionId: sessionId, groupSid: g.sid, onDeleted: onDocDeleted })   // ← 组件调用 ✓
                 })))
           })
           return h('div', {

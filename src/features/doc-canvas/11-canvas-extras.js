@@ -1,4 +1,5 @@
-// 画布扩展端点：外部文档拖拽 / 文件登记表 / 删除 / 模块源码服务
+// 画布扩展端点：外部文档拖拽 / 文件登记表 / 模块源码服务
+// （删除已并入 09-http.js 的 POST /api/canvas/delete —— 旧的 GET 硬删路由已移除）
 // 依赖同作用域：docsDirBase, docsDir, canvases, createCanvasDoc, applyWrite,
 //               saveCanvas, persistMeta, nodefs, path（均由其他模块提供）
 function initCanvasExtraEndpoints(ctx, webServer) {
@@ -249,38 +250,7 @@ function initCanvasExtraEndpoints(ctx, webServer) {
       httpJson(res, { ok: true, id: c.id, title: c.title, filePath: c.filePath, created: created })
     } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
   }}))
-  // GET /api/canvas/delete?id=xxx&sid=xxx —— 从当前会话清单移除画布；
-  // 若其他会话清单仍引用该画布则只摘引用保留文件，无人引用才连 md 一起删
-  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/delete', handler: async (req, res) => {
-    try {
-      const url = new URL(req.url, 'http://x')
-      const id = url.searchParams.get('id')
-      const sid = sessSafe(url.searchParams.get('sid'))
-      const c = id ? canvases.get(id) : null
-      if (!c) { httpError(res, 404, { ok: false, error: '画布不存在' }); return }
-      sessRemove(sid, id)
-      let referenced = false
-      try {
-        const files = nodefs.readdirSync(sessDirPath())
-        for (const f of files) {
-          if (!f.endsWith('.json') || f === sessSafe(sid) + '.json') continue
-          try {
-            const j = JSON.parse(nodefs.readFileSync(path.join(sessDirPath(), f), 'utf8'))
-            if (Array.isArray(j.ids) && j.ids.indexOf(id) >= 0) { referenced = true; break }
-          } catch (_) {}
-        }
-      } catch (_) {}
-      if (!referenced) {
-        canvases.delete(id)
-        if (activeId === id) activeId = null
-        try {
-          if (c.filePath && nodefs.existsSync(c.filePath)) nodefs.unlinkSync(c.filePath)
-        } catch (e) { console.httpError('[collab-canvas] delete file failed:', e && e.message) }
-        persistMeta()
-      }
-      httpJson(res, { ok: true, id: id, title: c.title, fileDeleted: !referenced })
-    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-  }}))
+  // （旧 GET /api/canvas/delete 已移除：现由 09-http.js 注册 POST 安全删除 —— 不再硬删文件）
   // POST /api/canvas/import-doc?name=xxx —— 外部文档拖入/上传：复制到会话工作区
   // 的 uploads/ 文件夹（@ 文件选择器可索引到），返回相对路径供 @ 引用
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/import-doc', handler: async (req, res) => {

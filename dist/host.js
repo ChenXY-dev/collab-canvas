@@ -839,6 +839,149 @@ async function importCanvasFromPath(rawPath) {
   return { ok: true, id: c.id, title: c.title, existed: false, path: canvasMdPath(c) }
 }
 
+// ─── 删除文档（安全删除：能进回收站的进回收站，外部文件只注销）──────────
+// 主人 2026-11-30：「话布文档缺少删除文档的功能」。
+// 语义（任务书 task-37）：
+//   · docsDir 内的文件 → 移到 canvas-docs/.trash/<YYYYMMDD-HHmmss>/<原相对路径>，**不硬删**
+//   · docsDir 外的文件（外部导入，比如 剑三桌宠 那篇）→ **只注销登记，绝不删原文件**
+//   · 注销要一起做干净：canvases / **所有** .sessions/*.json 的 ids / activeId / persistMeta
+//   · 幂等：再删同一个 id → 404（已经不存在）
+//
+// ⚠️ 两处容易写错、这里刻意写死：
+//   ① 判断「在不在 docsDir 内」必须用 path.relative，不能拿字符串 startsWith ——
+//      `canvas-docs2/x.md` 与 `canvas-docs/x.md` 前缀相同，startsWith 会误判成"内部文件"✗
+//   ② 移动文件**先做**、失败就直接失败、**不注销**：文件没搬走却把登记删了 =
+//      主人再也找不到这篇文档（比"删不掉"严重得多）✗
+function docsDirAbsPath() {
+  try { return path.resolve(String(docsDir())) } catch (_) { return '' }
+}
+// absPath 是否落在 docsDir 之内（含子目录；docsDir 目录本身不算"目录内的文件"）
+function pathInsideDocs(absPath) {
+  const root = docsDirAbsPath()
+  if (!root || !absPath) return false
+  const rel = path.relative(root, absPath)
+  if (!rel || rel === '..' || path.isAbsolute(rel)) return false
+  return rel.indexOf('..' + path.sep) !== 0
+}
+// 这篇画布对应的文件是不是「外部导入」（在 docsDir 之外）。
+// 客户端拿它决定确认文案：外部文件必须明说「不会删除原文件」。
+function canvasFileIsExternal(c) {
+  if (!c || !c.filePath) return false
+  let abs = ''
+  try { abs = path.resolve(String(c.filePath)) } catch (_) { return false }
+  return !pathInsideDocs(abs)
+}
+// 回收站目录名：YYYYMMDD-HHmmss（本地时间，主人一眼能对上是哪天删的）
+function deleteTrashStamp(d) {
+  const p = function (n) { return String(n).padStart(2, '0') }
+  return String(d.getFullYear()) + p(d.getMonth() + 1) + p(d.getDate())
+    + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds())
+}
+// 把文件移到 <docsDir>/.trash/<时间戳>/<原相对路径>，返回「相对 canvas-docs 的路径」（正斜杠）。
+// 失败抛错 —— 调用方据此**放弃注销**，保证文件与登记不会只丢一半。
+function moveCanvasFileToTrash(absFile) {
+  const root = docsDirAbsPath()
+  const rel = path.relative(root, absFile)
+  const stamp = deleteTrashStamp(new Date())
+  const dest = path.join(root, '.trash', stamp, rel)
+  nodefs.mkdirSync(path.dirname(dest), { recursive: true })
+  try {
+    nodefs.renameSync(absFile, dest)
+  } catch (e) {
+    // 极少数情况（docsDir 与 .trash 不在一块盘上）rename 会 EXDEV → 复制后删源
+    if (!e || e.code !== 'EXDEV') throw e
+    nodefs.copyFileSync(absFile, dest)
+    nodefs.unlinkSync(absFile)
+  }
+  return ['.trash', stamp, String(rel).replace(/\\/g, '/')].join('/')
+}
+// 从**所有**会话清单里摘掉这个 id，并顺手算出「同会话里下一篇」。
+// ⚠️ 直接读盘，不用 sessState / sessLoad：sessLoad 会把已经不存在的 id 过滤掉，
+//    而这里要的正是"删除前"的归属关系。
+// 返回 { groups: [被改过的会话键], nextActive: string|null }
+function detachFromAllSessions(id) {
+  const dir = sessDirPath()
+  let files = []
+  try { files = nodefs.readdirSync(dir).filter(function (f) { return /\.json$/i.test(f) }).sort() } catch (_) {}
+  const groups = []
+  let nextActive = null
+  for (const f of files) {
+    const fp = joinPath(dir, f)
+    let j = null
+    try { j = JSON.parse(nodefs.readFileSync(fp, 'utf8')) } catch (_) { continue }
+    if (!j || !Array.isArray(j.ids)) continue
+    const idInList = j.ids.indexOf(id) >= 0
+    // 只要「id 在 ids 里」或「activeId 正好是它」都得处理（后者可能是历史留下的不一致状态）
+    if (!idInList && j.activeId !== id) continue
+    const keep = j.ids.filter(function (x) { return x !== id })
+    // activeId 命中被删的这篇 → 换成本组剩下的第一篇；否则原样保留（含 null）
+    const groupNext = (j.activeId === id) ? (keep[0] || null) : (j.activeId || null)
+    try {
+      nodefs.writeFileSync(fp, JSON.stringify({ activeId: groupNext, ids: keep }, null, 2))
+    } catch (_) { /* 单个组写不进去不影响别的组 */ }
+    const key = String(f).replace(/\.json$/i, '')
+    groups.push(key)
+    if (!nextActive && groupNext) nextActive = groupNext
+  }
+  return { groups: groups, nextActive: nextActive }
+}
+// 删除一篇文档。
+// 返回 { ok:true, id, title, movedTo?, fileKept?, activeId } 或 { ok:false, code, error }
+async function deleteCanvasDoc(rawId) {
+  if (typeof rawId !== 'string') return { ok: false, code: 400, error: '缺少或无效的文档 id' }
+  const id = rawId.trim()
+  if (!id) return { ok: false, code: 400, error: '缺少或无效的文档 id' }
+  const c = canvases.get(id)
+  if (!c) return { ok: false, code: 404, error: '文档不存在（可能已经被删除）' }
+  const title = c.title || id
+  let absFile = ''
+  if (c.filePath) {
+    try { absFile = path.resolve(String(c.filePath)) } catch (_) { absFile = '' }
+  }
+  let movedTo = ''
+  let fileKept = false
+  if (absFile && pathInsideDocs(absFile)) {
+    const root = docsDirAbsPath()
+    let rel = ''
+    try { rel = path.relative(root, absFile) } catch (_) { rel = '' }
+    if (rel && rel.split(path.sep)[0].toLowerCase() === '.trash') {
+      // 已经躺在回收站里（比如从 .trash 里又收进来的）→ 不重复搬，也不删
+      fileKept = true
+    } else {
+      // 先把未落盘的内容补进文件：回收站里保存的要是用户最后看到的那一版
+      try {
+        if (c.dirty) await saveSerial(c)
+      } catch (e) {
+        console.error('[collab-canvas] 删除前落盘失败（继续移动磁盘上那一份）:', title, e && e.message)
+      }
+      if (nodefs.existsSync(absFile)) {
+        try {
+          movedTo = moveCanvasFileToTrash(absFile)
+        } catch (e) {
+          console.error('[collab-canvas] 移到回收站失败（不注销，文件和登记都保留）:', title, absFile, e && e.message)
+          return { ok: false, code: 500, error: '移到回收站失败，未删除任何登记：' + (e && e.message) }
+        }
+        console.log('[collab-canvas] 已移入回收站:', absFile, '->', movedTo, '（' + title + '）')
+      }
+    }
+  } else if (absFile) {
+    // 外部导入：只注销登记，原文件一个字节都不碰
+    fileKept = true
+  }
+  // 注销：会话清单 → 内存登记表 → activeId → meta
+  const det = detachFromAllSessions(id)
+  det.groups.forEach(function (key) { try { sessStore.delete(key) } catch (_) {} })
+  canvases.delete(id)
+  if (activeId === id) activeId = det.nextActive || null
+  await persistMeta()
+  return {
+    ok: true, id: id, title: title,
+    movedTo: movedTo || undefined,
+    fileKept: fileKept || undefined,
+    activeId: activeId,
+  }
+}
+
 async function setRootDoc(newRoot) {
   const oldBase = docsDirBase()
   setRoot(newRoot)
@@ -1405,7 +1548,7 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       const all = []
       // ⚠️ 选区编辑区（type='scratch'）**不进任何清单**（2026-10-11 加）。
       //   它不是给人看的，是 AI 的工作台（规格第九节「明确不做」：不加分组、不加行）。
-      canvases.forEach((c) => { if (c && c.type !== 'scratch') all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c) }) })
+      canvases.forEach((c) => { if (c && c.type !== 'scratch') all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c), external: canvasFileIsExternal(c) }) })
       httpJson(res, { ok: true, canvases: all, activeId: activeId, scope: 'all' })
       return
     }
@@ -1485,7 +1628,7 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       const all = []
       canvases.forEach((c) => {
         if (!c || c.type === 'scratch') return
-        all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c), updatedAt: c.updatedAt || 0 })
+        all.push({ id: c.id, title: c.title, version: c.version, path: canvasMdPath(c), updatedAt: c.updatedAt || 0, external: canvasFileIsExternal(c) })
       })
       httpJson(res, {
         ok: true,
@@ -1539,6 +1682,24 @@ function initCanvasHttpEndpoints(ctx, webServer) {
       const r = await importCanvasFromPath(body && body.path)
       if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
       if (!r.existed) console.log('[collab-canvas] 收进话布文档:', r.id, '→', r.title)
+      httpJson(res, r)
+    } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
+  }}))
+  // POST /api/canvas/delete —— body { id }，删除一篇话布文档（**安全删除**）
+  //   主人 2026-11-30：「话布文档缺少删除文档的功能」。
+  //   语义全在 05-mutations.js 的 deleteCanvasDoc 里（一处实现，RPC/工具/HTTP 共用同一套）：
+  //     · docsDir 内的文件 → 移到 canvas-docs/.trash/<YYYYMMDD-HHmmss>/，**不硬删**
+  //     · 外部导入的文件 → **只注销登记，原文件不删**（响应 fileKept:true）
+  //     · 一起清干净：canvases / 所有 .sessions/*.json 的 ids / activeId / persistMeta
+  //   状态码：200 成功；400 缺 id / 非字符串；404 找不到；405 只收 POST
+  //   ⚠️ 旧实现（11-canvas-extras.js 的 GET 版）会在"没人引用"时 unlink 原文件 ——
+  //      已删除，别再注册同名路由（webServer 对重复 exact 路由直接 throw）。
+  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/delete', handler: async (req, res) => {
+    try {
+      if (req.method !== 'POST') { httpError(res, 405, { ok: false, error: '只收 POST' }); return }
+      const body = await httpReadJson(req)
+      const r = await deleteCanvasDoc(body && body.id)
+      if (!r.ok) { httpError(res, r.code || 400, { ok: false, error: r.error }); return }
       httpJson(res, r)
     } catch (e) { httpError(res, 400, { ok: false, error: e.message }) }
   }}))
@@ -1837,7 +1998,8 @@ function initCanvasHttpEndpoints(ctx, webServer) {
     // 需要考古可查：git 历史中的 src/host/10-editor-code.js（v0.3.0 及以前）
 
     // ==================== 11-canvas-extras.js ====================
-// 画布扩展端点：外部文档拖拽 / 文件登记表 / 删除 / 模块源码服务
+// 画布扩展端点：外部文档拖拽 / 文件登记表 / 模块源码服务
+// （删除已并入 09-http.js 的 POST /api/canvas/delete —— 旧的 GET 硬删路由已移除）
 // 依赖同作用域：docsDirBase, docsDir, canvases, createCanvasDoc, applyWrite,
 //               saveCanvas, persistMeta, nodefs, path（均由其他模块提供）
 function initCanvasExtraEndpoints(ctx, webServer) {
@@ -2088,38 +2250,7 @@ function initCanvasExtraEndpoints(ctx, webServer) {
       httpJson(res, { ok: true, id: c.id, title: c.title, filePath: c.filePath, created: created })
     } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
   }}))
-  // GET /api/canvas/delete?id=xxx&sid=xxx —— 从当前会话清单移除画布；
-  // 若其他会话清单仍引用该画布则只摘引用保留文件，无人引用才连 md 一起删
-  ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/delete', handler: async (req, res) => {
-    try {
-      const url = new URL(req.url, 'http://x')
-      const id = url.searchParams.get('id')
-      const sid = sessSafe(url.searchParams.get('sid'))
-      const c = id ? canvases.get(id) : null
-      if (!c) { httpError(res, 404, { ok: false, error: '画布不存在' }); return }
-      sessRemove(sid, id)
-      let referenced = false
-      try {
-        const files = nodefs.readdirSync(sessDirPath())
-        for (const f of files) {
-          if (!f.endsWith('.json') || f === sessSafe(sid) + '.json') continue
-          try {
-            const j = JSON.parse(nodefs.readFileSync(path.join(sessDirPath(), f), 'utf8'))
-            if (Array.isArray(j.ids) && j.ids.indexOf(id) >= 0) { referenced = true; break }
-          } catch (_) {}
-        }
-      } catch (_) {}
-      if (!referenced) {
-        canvases.delete(id)
-        if (activeId === id) activeId = null
-        try {
-          if (c.filePath && nodefs.existsSync(c.filePath)) nodefs.unlinkSync(c.filePath)
-        } catch (e) { console.httpError('[collab-canvas] delete file failed:', e && e.message) }
-        persistMeta()
-      }
-      httpJson(res, { ok: true, id: id, title: c.title, fileDeleted: !referenced })
-    } catch (e) { httpError(res, 500, { ok: false, error: e.message }) }
-  }}))
+  // （旧 GET /api/canvas/delete 已移除：现由 09-http.js 注册 POST 安全删除 —— 不再硬删文件）
   // POST /api/canvas/import-doc?name=xxx —— 外部文档拖入/上传：复制到会话工作区
   // 的 uploads/ 文件夹（@ 文件选择器可索引到），返回相对路径供 @ 引用
   ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/canvas/import-doc', handler: async (req, res) => {
@@ -3224,7 +3355,7 @@ try {
     const webServer = ctx.get('webServer')
     if (webServer) {
       initCanvasHttpEndpoints(ctx, webServer)
-      initCanvasExtraEndpoints(ctx, webServer)   // 11-canvas-extras.js：拖拽/登记表/删除/模块服务
+      initCanvasExtraEndpoints(ctx, webServer)   // 11-canvas-extras.js：拖拽/登记表/模块服务
     } else {
       console.warn('[collab-canvas]', 'webServer 服务未找到，跳过')
     }
