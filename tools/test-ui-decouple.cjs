@@ -54,6 +54,99 @@ ok(uiView.indexOf('docPatch') < 0, 'ui-view2.js 不得调用文档补丁')
 ok(uiCanvas.indexOf('__ccvUi') >= 0 || uiView.indexOf('__ccvUi2') >= 0,
   'UI 侧有自己的命名空间（__ccvUi / __ccvUi2）')
 
+// ══════════════════════════════════════════════════════════════════
+//   2026-11-30 总监审查补充：上面只扫了 lib/ui（浏览器侧）和拼装产物，
+//   漏了**宿主**与**反方向**。下面把「宿主两套」也钉死 —— 谁越界谁红 ✓
+// ══════════════════════════════════════════════════════════════════
+const listJs = function (dir) {
+  const abs = path.join(WS, dir)
+  if (!fs.existsSync(abs)) return []
+  return fs.readdirSync(abs).filter(function (f) { return f.endsWith('.js') })
+    .map(function (f) { return dir + '/' + f })
+}
+const uiHostFiles = listJs('src/features/ui-canvas')
+const docHostFiles = listJs('src/features/doc-canvas')
+const docLibFiles = ['lib/viewer-md.js', 'lib/doc-model.js', 'lib/ccv-logic.js', 'lib/selref.js']
+const uiClientFile = 'src/client/features/ui-canvas-v2.js'
+const docClientFile = 'src/client/features/doc-canvas.js'
+const readAll = function (files) {
+  return files.map(function (f) { return strip(read(f)) }).join('\n')
+}
+
+// 6) 宿主侧：UI 功能目录不得出现文档侧任何符号 / 目录 / 端点
+const uiHost = readAll(uiHostFiles)
+const DOC_HOST_SYMBOLS = [
+  'canvases', 'activeId', 'persistMeta', 'applyWrite', 'saveCanvas', 'sessStore', 'sessAdd',
+  '.sessions', 'canvas-docs', 'renderMarkdown', 'docModel', 'viewer-md', 'doc-canvas'
+]
+DOC_HOST_SYMBOLS.forEach(function (sym) {
+  ok(uiHost.indexOf(sym) < 0, '宿主 UI 功能不得出现文档侧符号：' + sym)
+})
+//    未被使用的路径缝也不许留着（2026-11-30 删掉了 docsDir ✓ 防回潮）
+ok(uiHost.indexOf('docsDir') < 0, '宿主 UI 功能不得绑 docsDir（路径缝只留 uiProjectsDir）')
+
+// 7) 宿主侧：文档功能目录不得出现 UI 侧符号 / 目录 / 端点
+const docHost = readAll(docHostFiles)
+const UI_SYMBOLS = ['__ccvUi', 'ui-canvas', 'ui-view2', 'ui-projects', 'uiStore', 'uiSave', 'uiProjectsDir', 'uiProjectNameError', 'ccv2-']
+UI_SYMBOLS.forEach(function (sym) {
+  ok(docHost.indexOf(sym) < 0, '宿主文档功能不得出现 UI 侧符号：' + sym)
+})
+
+// 8) 写盘互不越界：UI 只许写 ui-projects，文档只许写 canvas-docs
+ok(uiHost.indexOf('canvas-docs') < 0, 'UI 宿主不得写 canvas-docs')
+ok(docHost.indexOf('ui-projects') < 0, '文档宿主不得写 ui-projects')
+
+// 9) 端点命名空间：UI 侧只打 /api/canvas/ui*，文档侧不得打 /api/canvas/ui*
+const urlRe = /['"](\/api\/canvas\/[A-Za-z0-9_.\/\-]*)['"]/g
+const uiHostUrls = []
+const docHostUrls = []
+let um
+while ((um = urlRe.exec(readAll(uiHostFiles)))) uiHostUrls.push(um[1])
+while ((um = urlRe.exec(readAll(docHostFiles)))) docHostUrls.push(um[1])
+const uiHostBad = uiHostUrls.filter(function (u) {
+  // 模块路由是拼出来的：'/api/canvas/' + 'ui/xxx.js' → 基础串放行，
+  // 但下面第 11 条会钉死"拼进去的只能是 ui/ 下的文件"
+  if (u === '/api/canvas/') return false
+  return u.indexOf('/api/canvas/ui') !== 0
+})
+ok(uiHostBad.length === 0, '宿主 UI 只注册自己的端点，越界：' + JSON.stringify(uiHostBad))
+const docHostBad = docHostUrls.filter(function (u) { return u.indexOf('/api/canvas/ui') === 0 })
+ok(docHostBad.length === 0, '宿主文档不得注册 UI 端点：' + JSON.stringify(docHostBad))
+//    UI 客户端也不得打文档端点（ui-view2 已查过，这里补客户端）
+const uiClient = strip(read(uiClientFile))
+const uiClientUrls = (uiClient.match(/\/api\/canvas\/[A-Za-z0-9_.\/\-]*/g) || [])
+ok(uiClientUrls.every(function (u) { return u.indexOf('/api/canvas/ui') === 0 }),
+  'UI 客户端只打 /api/canvas/ui*，越界：' + JSON.stringify(uiClientUrls.filter(function (u) { return u.indexOf('/api/canvas/ui') !== 0 })))
+
+// 10) 文档侧（客户端 + 渲染模块）不得出现 UI 侧符号
+const docSide = readAll([docClientFile].concat(docLibFiles))
+ok(docSide.indexOf('__ccvUi') < 0, '文档侧不得引用 UI 命名空间 __ccvUi/__ccvUi2')
+ok(docSide.indexOf('ui-canvas.js') < 0, '文档侧不得加载 ui-canvas.js')
+ok(docSide.indexOf('ui-view2') < 0, '文档侧不得加载 ui-view2.js')
+ok(docSide.indexOf('ui-projects') < 0, '文档侧不得碰 ui-projects 目录')
+
+// 11) 静态模块清单互不串门：UI 只发 lib/ui/*，文档侧只发 lib/{viewer-md,doc-model,...}
+const modSrc = read('src/features/ui-canvas/90-modules.js')
+ok(modSrc.indexOf('viewer-md') < 0 && modSrc.indexOf('doc-model') < 0 && modSrc.indexOf('ccv-logic') < 0,
+  'UI 的模块路由不得发文档侧文件')
+//     拼进路由的模块清单必须全是 ui/ 下的文件（上面放行了 '/api/canvas/' 基础串，这里兜底）
+const modList = (modSrc.match(/'([A-Za-z0-9_./-]+\.js)'/g) || []).map(function (s) { return s.slice(1, -1) })
+ok(modList.length > 0 && modList.every(function (m) { return m.indexOf('ui/') === 0 }),
+  'UI 模块清单只能是 ui/ 下的文件，实际：' + JSON.stringify(modList))
+
+// 12) 共享壳里的「文档侧挂钩」是已知债务：**只许这几个，多一个就红**
+//     （将来把挂钩改成"功能自注册"后，这条数字可以归零）
+const shellAll = readAll(['src/client/00-core.js', 'src/client/10-kit.js', 'src/client/20-shell.js'])
+const KNOWN_SHELL_DOC_HOOKS = [
+  '/api/canvas/ccv-logic.js', '/api/canvas/doc-model.js', '/api/canvas/selref.js', '/api/canvas/viewer-md.js',
+  '__ccvViewerBoot'
+]
+const foundHooks = KNOWN_SHELL_DOC_HOOKS.filter(function (h) { return shellAll.indexOf(h) >= 0 })
+ok(foundHooks.length === KNOWN_SHELL_DOC_HOOKS.length,
+  '共享壳对文档侧的挂钩应与审查时一致（少了说明已重构，请同步白名单；多了说明新增耦合）')
+ok(shellAll.indexOf('__ccvUi') < 0, '共享壳不得碰 UI 命名空间')
+ok(shellAll.indexOf('ui-projects') < 0, '共享壳不得碰 ui-projects')
+
 console.log('\n  ────────────────────────')
 console.log('    解耦守卫：' + pass + ' 通过 / ' + fail + ' 失败')
 process.exit(fail ? 1 : 0)
