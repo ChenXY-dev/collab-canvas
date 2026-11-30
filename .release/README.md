@@ -27,6 +27,11 @@ node tools/release-request.cjs <会话名> -m "<这次做了什么>"
 
 交接单落在 `.release/queue/<时间戳>-<会话名>.md`。**文件就是消息** —— 总监发版时会扫这个目录。
 
+- 模板：`.release/queue/_TEMPLATE.md`（空表 + 每栏提示）
+- **填写范例**：`.release/EXAMPLES/ui-dev-示例.md`、`.release/EXAMPLES/doc-dev-示例.md`
+  （照这两份填「风险 / 回滚点」「验收建议」两栏，别只写"见上"）
+- 注意：`.release/done/` 是**已发版归档**，不是范例目录
+
 ## 总监：发版一条命令
 
 ```bash
