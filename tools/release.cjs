@@ -112,7 +112,7 @@ if (out('git tag -l ' + tag)) say('  tag 已存在，改用 -2 后缀')
 const finalTag = out('git tag -l ' + tag) ? tag + '-2' : tag
 const tg = run('git tag ' + finalTag, { quiet: true })
 if (tg.status !== 0) { say('  ⚠️ 打 tag 失败（可能工作区还有改动没提交），发版本身已完成'); }
-else say('  tag：' + finalTag)
+else say('  tag（本地）：' + finalTag + '   ← 不推送；推不推由 GitHub 管理会话决定')
 
 /* ── 7. 记录 + 归档交接单 ──────────────────────────────── */
 step(7, '写发版记录、归档交接单')
