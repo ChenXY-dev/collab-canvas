@@ -9,6 +9,8 @@
 //     · 先跑测试再构建 → 测试红就停，绝不把半成品搬到部署目录
 //     · 部署后跑 verify-all，再打 tag（tag 只在全绿时出现）
 //     · 记录写 .release/LOG.md，交接单挪进 .release/done/
+//     · 2026-12-01 主人定：**发版一律 squash** —— 本批次多个提交收成一个发版提交，
+//       原始提交范围记进 .release/LOG.md（可追溯）；--no-squash 可临时关掉
 const fs = require('fs')
 const path = require('path')
 const { execSync, spawnSync } = require('child_process')
@@ -18,12 +20,18 @@ const DRY = process.argv.includes('--check')
 const RESTART = process.argv.includes('--restart')
 const tagArgIdx = process.argv.indexOf('--tag')
 const TAG_ARG = tagArgIdx >= 0 ? (process.argv[tagArgIdx + 1] || '') : ''
+const NO_SQUASH = process.argv.includes('--no-squash')   // 例外：本批次不想 squash
+const SQUASH_ONLY = process.argv.includes('--squash-only') // 只做 squash 然后退出（测试/演练用）
 
 const PLUGIN_PATH_RE = /^(src|tools|lib|docs|dist|canvas-docs|\.release)\//i
 const PLUGIN_ROOT_FILES = /^(package\.json|cordis\.patch\.yml|\.gitignore)$/i   // README 算文档，不阻挡发版
 
 function run(cmd, opts) {
-  const r = spawnSync(cmd, { cwd: ROOT, encoding: 'utf8', shell: true, stdio: opts && opts.quiet ? 'pipe' : 'inherit' })
+  const r = spawnSync(cmd, {
+    cwd: ROOT, encoding: 'utf8', shell: true,
+    stdio: opts && opts.quiet ? 'pipe' : 'inherit',
+    input: opts && typeof opts.input === 'string' ? opts.input : undefined,
+  })
   return r
 }
 function out(cmd) {
@@ -80,6 +88,55 @@ const m = (t.stdout || '').match(/断言合计：(\d+) 通过 \/ (\d+) 失败/)
 if (t.status !== 0) { say('\n  ✗ 测试没过，发版中止（构建/部署都没动）'); process.exit(1) }
 if (m) say('  测试：' + m[1] + ' 断言全绿')
 
+/* ── 2.5 squash 本批次（2026-12-01 主人定：发版一律 squash）───── */
+step('2.5', 'squash 本批次')
+const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+const version = pkgJson.version || ''
+// baseline = 上一次发版的 tag（vX.Y.Z 或 release-YYYYMMDD-N 里最新的那个）
+const tagList = out('git tag --sort=-creatordate').split(/\r?\n/).filter(Boolean)
+  .filter(function (x) { return /^v\d+\.\d+\.\d+$/.test(x) || /^release-\d{8}-\d+$/.test(x) })
+const baseline = tagList[0] || ''
+say('  版本：' + version + '   baseline：' + (baseline || '（无历史 tag，跳过 squash）'))
+
+let batch = []
+let squashDone = false
+let origRange = ''
+if (baseline && !NO_SQUASH) {
+  const anc = out('git merge-base --is-ancestor ' + baseline + ' HEAD && echo yes')
+  if (anc !== 'yes') { say('  ⚠️ baseline 不是 HEAD 的祖先，跳过 squash（可能历史被改过）') }
+  else {
+    // ⚠️ 必须**先抓清单**：reset --soft 之后就查不到了
+    batch = out("git log --no-merges --format='%h %s' " + baseline + '..HEAD').split(/\r?\n/).filter(Boolean)
+    const oldHead = out('git rev-parse --short HEAD')
+    origRange = baseline + '..' + oldHead + '（' + batch.length + ' 个）'
+    if (batch.length <= 1) {
+      say('  本批次只有 ' + batch.length + ' 个提交，不需要 squash')
+    } else {
+      say('  本批次 ' + batch.length + ' 个提交 → 收成 1 个发版提交')
+      // reset --soft 只动 HEAD，不碰工作区（三个会话的未提交改动不受影响）
+      const rs = run('git reset --soft ' + baseline, { quiet: true })
+      if (rs.status !== 0) {
+        say('  ✗ git reset --soft 失败，发版中止（历史未改）')
+        process.exit(1)
+      }
+      const title = (batch[0] || '').replace(/^[0-9a-f]+\s+/, '')
+      const body = [
+        'feat(release): v' + version + ' —— ' + (title.length > 60 ? title.slice(0, 60) + '…' : title),
+        '',
+        '本批次 squash 自 ' + batch.length + ' 个提交（原始范围 ' + origRange + '）：',
+      ].concat(batch.map(function (l) { return '  ' + l })).join('\n')
+      const cm = run('git commit -q -F -'
+        , { quiet: true, input: body })
+      if (cm.status !== 0) {
+        say('  ✗ squash 提交失败（工作区没被破坏，HEAD 已回到 baseline，可手工 git reset --soft 重来）')
+        process.exit(1)
+      }
+      squashDone = true
+      say('  ✓ 已 squash：' + out('git log --oneline -1'))
+    }
+  }
+}
+if (SQUASH_ONLY) { say('\n  （--squash-only：到此为止，没构建、没部署、没打 tag）'); process.exit(0) }
 /* ── 3. 构建 ───────────────────────────────────────────── */
 step(3, '构建')
 if (run('node tools/build.cjs', { quiet: true }).status !== 0) { say('  ✗ host 构建失败'); process.exit(1) }
@@ -125,6 +182,7 @@ lines.push('')
 lines.push('- 分支 ' + branch + ' · ' + head)
 lines.push('- 测试：' + (m ? m[1] + ' 断言全绿' : '全绿'))
 lines.push('- 交接单：' + (requests.length ? requests.join('、') : '（无）'))
+lines.push('- squash：' + (squashDone ? '是 · 原始范围 ' + origRange : '否'))
 lines.push('- 重启宿主：' + (RESTART ? '是' : '否'))
 lines.push('')
 const prev = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').replace(/^# 发版记录\n+/, '') : ''

@@ -41,8 +41,10 @@ node tools/release-request.cjs <会话名> -m "<这次做了什么>"
 
 ```bash
 node tools/release.cjs --check     # 干跑：只看能不能发（不构建、不部署、不打 tag）
-node tools/release.cjs             # 真发版：测试 → 构建 → 部署 → 校验 → 打 tag → 记录
+node tools/release.cjs             # 真发版：测试 → squash → 构建 → 部署 → 校验 → 打 tag → 记录
 node tools/release.cjs --restart   # 额外重启宿主（改了 src/features/** 的接口/路由时必须）
+node tools/release.cjs --no-squash # 例外：本批次不 squash（保留逐个提交）
+node tools/release.cjs --squash-only # 只做 squash 就退出（演练/修历史用）
 ```
 
 发版脚本会：
