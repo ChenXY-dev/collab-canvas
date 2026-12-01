@@ -92,11 +92,20 @@ if (m) say('  测试：' + m[1] + ' 断言全绿')
 step('2.5', 'squash 本批次')
 const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
 const version = pkgJson.version || ''
-// baseline = 上一次发版的 tag（vX.Y.Z 或 release-YYYYMMDD-N 里最新的那个）
-const tagList = out('git tag --sort=-creatordate').split(/\r?\n/).filter(Boolean)
-  .filter(function (x) { return /^v\d+\.\d+\.\d+$/.test(x) || /^release-\d{8}-\d+$/.test(x) })
-const baseline = tagList[0] || ''
-say('  版本：' + version + '   baseline：' + (baseline || '（无历史 tag，跳过 squash）'))
+// baseline 取「本批次从哪儿开始」，两条来源，取**更新**的那个：
+//   ① origin/main —— 已经推上去的历史**绝不能重写**（否则远端要 force push，交接也乱）
+//   ② 上次发版 tag —— 本地还没推过任何东西时的起点
+// 取 origin/main 的前提：它是 HEAD 的祖先（本地领先它，没有分叉）
+const lastRelTag = (function () {
+  const list = out('git tag --sort=-creatordate').split(/\r?\n/).filter(Boolean)
+    .filter(function (x) { return /^v\d+\.\d+\.\d+$/.test(x) || /^release-\d{8}-\d+$/.test(x) })
+  return list[0] || ''
+})()
+const originMain = out('git rev-parse --verify --quiet origin/main') ? 'origin/main' : ''
+const originIsAncestor = originMain ? (out('git merge-base --is-ancestor origin/main HEAD && echo yes') === 'yes') : false
+const baseline = originIsAncestor ? originMain : lastRelTag
+say('  版本：' + version + '   baseline：' + (baseline || '（无可用基线，跳过 squash）')
+  + (originIsAncestor ? '（已推送历史，绝不重写）' : '（上次发版 tag）'))
 
 let batch = []
 let squashDone = false
@@ -106,7 +115,8 @@ if (baseline && !NO_SQUASH) {
   if (anc !== 'yes') { say('  ⚠️ baseline 不是 HEAD 的祖先，跳过 squash（可能历史被改过）') }
   else {
     // ⚠️ 必须**先抓清单**：reset --soft 之后就查不到了
-    batch = out("git log --no-merges --format='%h %s' " + baseline + '..HEAD').split(/\r?\n/).filter(Boolean)
+    //   ⚠️ 格式串要用双引号：这个脚本经 cmd.exe 跑，单引号会被当成普通字符（踩过）
+    batch = out('git log --no-merges --format="%h %s" ' + baseline + '..HEAD').split(/\r?\n/).filter(Boolean)
     const oldHead = out('git rev-parse --short HEAD')
     origRange = baseline + '..' + oldHead + '（' + batch.length + ' 个）'
     if (batch.length <= 1) {
