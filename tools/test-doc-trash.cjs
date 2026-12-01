@@ -908,7 +908,17 @@ async function main() {
     ok(trashRender.text.indexOf('2 项') >= 0, 'J27 顶部显示条目数')
     ok(trashRender.text.indexOf('旧笔记') >= 0 && trashRender.text.indexOf('外部文档') >= 0, 'J28 渲染出两条条目标题')
     ok(trashRender.text.indexOf('内部') >= 0 && trashRender.text.indexOf('外部') >= 0, 'J29 来源标签「内部 / 外部」都渲染出来')
-    ok(trashRender.text.indexOf('2026-11-30 10:00 · 2.0 KB') >= 0, 'J30 删除时间 + 大小格式化正确')
+    // 2026-12-01 修：J30 原来把「10:00」写死 —— 那是 +08:00 下的本地时间，
+  //   CI 用 UTC 跑就变成 02:00 ✗（不是 bug，是断言假定了时区）。
+  //   现在按**同一套本地时间规则**现算期望值：任何时区都成立 ✓
+  ;(function () {
+    var d0 = new Date('2026-11-30T10:00:00+08:00')
+    var p2 = function (n) { return String(n).padStart(2, '0') }
+    var expTime = d0.getFullYear() + '-' + p2(d0.getMonth() + 1) + '-' + p2(d0.getDate())
+      + ' ' + p2(d0.getHours()) + ':' + p2(d0.getMinutes())
+    ok(trashRender.text.indexOf(expTime + ' · 2.0 KB') >= 0,
+      'J30 删除时间 + 大小格式化正确（本地时区下应为 ' + expTime + '）')
+  })()
     ok(trashRender.text.indexOf('恢复') >= 0 && trashRender.text.indexOf('永久删除') >= 0, 'J31 每行有「恢复」「永久删除」')
     ok(trashRender.hasProp('data-ccv-doc-trash-view'), 'J32 回收站视图有 data-ccv-doc-trash-view')
     ok(trashRender.hasProp('data-ccv-doc-trash-restore'), 'J33 恢复按钮有钩子')

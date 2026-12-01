@@ -75,18 +75,23 @@ eq(UI.parseScreenList('没有这个表').length, 0, '没有小节 → 空')
 eq(UI.parseScreenList('').length, 0, '空文档 → 空')
 eq(UI.parseScreenList('## 页面清单\n| a | b |\n|---|---|\n').length, 0, '只有表头 → 空')
 
-// ⑦ 真实样本文件
-// 2026-11-23：文档已归到「UI话布」项目目录 → 两处都找（项目优先，根目录兼容旧布局）
+// ⑦ 真实样本文件（canvas-docs/ 是主人数据、已在 .gitignore → **CI 上不存在**）
+//   2026-12-01 修：原来找不到就 process.exit(1)，CI 直接红 ✗
+//   现在：有就用真样本验一遍，没有就**跳过这一段**（打印原因），其余断言照跑 ✓
 const realCandidates = [
   path.join(WS, 'canvas-docs', 'UI话布', 'UI-示例-第一个交接样本.md'),
   path.join(WS, 'canvas-docs', 'UI-示例-第一个交接样本.md')
 ]
 const realPath = realCandidates.filter(function (f) { return fs.existsSync(f) })[0]
-if (!realPath) { console.log('  X 找不到 UI-示例-第一个交接样本.md'); process.exit(1) }
-const real = fs.readFileSync(realPath, 'utf8')
-const realList = UI.parseScreenList(real)
-ok(realList.length >= 2, '真实样本读出 ' + realList.length + ' 行屏清单')
-ok(realList[0].id === 'settings', '真实样本第一行是 settings')
+if (realPath) {
+  const real = fs.readFileSync(realPath, 'utf8')
+  const realList = UI.parseScreenList(real)
+  ok(realList.length >= 2, '真实样本读出 ' + realList.length + ' 行屏清单')
+  ok(realList[0].id === 'settings', '真实样本第一行是 settings')
+} else {
+  console.log('  · 跳过真实样本断言：canvas-docs 里没有 UI-示例-第一个交接样本.md')
+  console.log('    （canvas-docs 是主人数据、在 .gitignore 里；CI/新克隆没有它属于正常）')
+}
 
 console.log('\n  组件库/屏清单：' + pass + ' 通过 / ' + fail + ' 失败')
 process.exit(fail ? 1 : 0)
