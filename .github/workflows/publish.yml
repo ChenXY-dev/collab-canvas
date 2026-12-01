@@ -20,13 +20,13 @@ jobs:
     runs-on: ubuntu-latest
     # 固定时区为 UTC+8。
     #
-    # 原因（2026-12-01 实际踩到）：`tools/test-doc-trash.cjs` 的 J30 断言写死了
-    # 「2026-11-30 10:00」，而它比较的实现（`doc-canvas.js` 的日期格式化）用的是
-    # `d.getHours()`，即**进程本地时区**。本机开发环境是 UTC+8，所以本地绿；
-    # GitHub Actions 默认 UTC，`10:00+08:00` 会渲染成 `02:00` → 断言假红 → npm 发不出去。
+    # 背景（2026-12-01）：`tools/test-doc-trash.cjs` 的 J30 曾把「2026-11-30 10:00」
+    # 写死，而它比较的实现用 `d.getHours()`（进程本地时区）。本机 UTC+8 绿、
+    # GitHub Actions 默认 UTC 渲染成 02:00 → 断言假红 → npm 发不出去。
     #
-    # 固定 TZ 后 CI 与本机一致。若要根治，应让测试用与实现相同的时区推导期望值，
-    # 而不是写死字符串（见 AGENTS.md「测试基线」）。
+    # 该断言已改为**按时区无关方式现算期望值**（提交 3cb9154：UTC / Asia/Shanghai /
+    # America/New_York 三种时区均 241 通过）。所以这里的 TZ 现在是**兜底**：
+    # 若将来又引入依赖本地时区的写法，至少 CI 与本机行为一致、不会因环境差异假红。
     env:
       TZ: Asia/Shanghai
     steps:
