@@ -45,7 +45,22 @@ jobs:
       - name: Upgrade npm
         run: npm install -g npm@latest
 
+      # 幂等：该版本已存在于 npm 就跳过发布，避免重跑时红叉。
+      # 2026-12-01 实际踩到：0.5.0 已手动发布过一次，Release 自动触发的那轮
+      # `npm publish` 报 `You cannot publish over the previously published versions: 0.5.0`，
+      # 工作流变红——但包本身是好的。加上这层判断后，重跑就是「跳过」而不是「失败」。
+      - name: Check whether this version is already on npm
+        id: check
+        run: |
+          NAME=$(node -p "require('./package.json').name")
+          VER=$(node -p "require('./package.json').version")
+          if npm view "$NAME@$VER" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$NAME@$VER 已存在于 npm，跳过发布"
+          fi
+
       # 不传 NODE_AUTH_TOKEN —— npm 在 id-token: write 下自动使用 OIDC。
       # --provenance 生成来源证明（仓库公开时可用）。
       - name: Publish
+        if: steps.check.outputs.published != 'true'
         run: npm publish --provenance --access public
