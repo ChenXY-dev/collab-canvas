@@ -168,10 +168,15 @@ step(6, '提交构建产物 + 打 tag')
 if (d.mine.length === 0) {
   const built = out('git status --porcelain dist lib')
   if (built) {
-    say('  构建产物有变化，先提交：')
     run('git add dist/host.js lib/client.js', { quiet: true })
-    run('git commit -q -m "build: 重新构建产物（发版）"', { quiet: true })
-    say('  已提交构建产物')
+    if (squashDone) {
+      // 发版一律 squash：构建产物并进那个发版提交，别多出一个 commit
+      run('git commit -q --amend --no-edit', { quiet: true })
+      say('  构建产物已并入发版提交（amend）')
+    } else {
+      run('git commit -q -m "build: 重新构建产物（发版）"', { quiet: true })
+      say('  已提交构建产物')
+    }
   }
 }
 const tag = TAG_ARG || ('release-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + requests.length)
