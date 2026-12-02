@@ -2,6 +2,42 @@
 
 本文件按版本倒序记录。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.6.0] - 2026-12-02
+
+主题：**UI 话布接入模型可见工具** —— 别的会话里的 AI 可以直接生成/修改设计稿。
+
+### Added — 10 个 `ui_*` 工具（AI 可调用）
+
+| 工具 | 作用 |
+|---|---|
+| `ui_projects` | 列全部项目（尺寸/平台/页面数/页面名） |
+| `ui_project_create` | 建项目（默认 400×900 / web） |
+| `ui_page_create` | 建页面（追加到末尾） |
+| `ui_pages` | 列页面（id / 名字 / 尺寸 / 平台 / 节点数 / rev） |
+| `ui_page_read` | 读整页 spec + version + rev（页面可传 id 或名字） |
+| `ui_page_write` | 整页替换（字段白名单 / 深度 / 节点数校验 + `.backup` + 原子写；版本不符 → `E_CONFLICT`） |
+| `ui_nodes_add` | 往容器 `children` 追加节点（缺 id 自动生成） |
+| `ui_node_update` | 按路径改一个节点的字段 |
+| `ui_node_remove` | 按路径删节点（拒删 root / 越界） |
+| `ui_export` | 导出 json / html，返回文件绝对路径 |
+
+- 全部复用 v2 存储层的校验与写入（`40-store` 的校验、`10-save` 的 rev/原子写/备份），没有另写一套
+- 错误统一 `{ ok:false, error:{ code, message } }`：`E_BAD_ARGS / E_NOT_FOUND / E_EXISTS / E_CONFLICT / E_BAD_SPEC / E_BAD_FIELD / E_IO / E_STORE`
+- 工具名 `ui_` 前缀，与文档侧的 `canvas_*` 不重名；解耦守卫 59 条仍全绿
+- 注册带 try/catch 隔离：工具注册失败不影响原有 HTTP 路由
+
+### Changed — 发版工具
+
+- 预检区分「已跟踪改动」（必须提交）与「未跟踪新文件」（只提示，不阻塞发版）
+- `--check` 增加 squash 预览（只读）
+
+### Fixed
+
+- **部署副本曾长期偏旧**：profile 里的 `dist/host.js` 是 125,604 字符的旧包（连 11-30 的回收站都没有），
+  而仓库产物是 228,506 字符 —— 说明中途有过"没重建就 deploy"或 profile 被 npm 安装覆盖。
+  本次发版严格按「重建 → 部署 → verify-all 校验 → 重启」顺序执行。
+
+
 ## [0.5.0] - 2026-12-01
 
 自 0.4.0 以来 **117 个提交**。主题是 **UI 话布重做成 v2（JSON 数据 + 项目→页面两级）**，

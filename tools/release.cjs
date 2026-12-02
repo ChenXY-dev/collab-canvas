@@ -42,14 +42,18 @@ function step(n, title) { say('\n══ ' + n + '. ' + title + ' ══') }
 
 function pluginDirty() {
   const lines = out('git status --porcelain').split(/\r?\n/).filter(Boolean)
-  const mine = []
-  const other = []
+  const mine = []       // 已跟踪的改动（必须提交才能发版）
+  const untracked = []  // 未跟踪的新文件（别的会话的草稿/截图 → 只提示，不阻塞）
+  const other = []      // 别的项目的改动（完全不参与）
   lines.forEach(function (l) {
     const f = l.slice(2).trim().replace(/^"|"$/g, '')
-    if (PLUGIN_PATH_RE.test(f) || PLUGIN_ROOT_FILES.test(f)) mine.push(l.slice(0, 2).trim() + ' ' + f)
-    else other.push(l.slice(0, 2).trim() + ' ' + f)
+    const st = l.slice(0, 2).trim()
+    if (PLUGIN_PATH_RE.test(f) || PLUGIN_ROOT_FILES.test(f)) {
+      if (st === '??') untracked.push(st + ' ' + f)
+      else mine.push(st + ' ' + f)
+    } else other.push(st + ' ' + f)
   })
-  return { mine: mine, other: other }
+  return { mine: mine, untracked: untracked, other: other }
 }
 
 /* ── 1. 预检 ───────────────────────────────────────────── */
@@ -60,6 +64,12 @@ const d = pluginDirty()
 say('  本插件未提交改动：' + (d.mine.length ? d.mine.length + ' 个' : '无'))
 d.mine.slice(0, 12).forEach(function (x) { say('     ' + x) })
 if (d.mine.length > 12) say('     … 还有 ' + (d.mine.length - 12) + ' 个')
+if (d.untracked && d.untracked.length) {
+  // 2026-12-02：未跟踪文件不阻塞发版（别的会话的截图/草稿很常见），但要看得见
+  say('  未跟踪的新文件（不参与发版，也不提交）：' + d.untracked.length + ' 个')
+  d.untracked.slice(0, 6).forEach(function (x) { say('     ' + x) })
+  if (d.untracked.length > 6) say('     … 还有 ' + (d.untracked.length - 6) + ' 个')
+}
 if (d.other.length) {
   say('  仓库里其它项目的改动（不参与发版、不会被提交）：' + d.other.length + ' 个')
   d.other.slice(0, 5).forEach(function (x) { say('     ' + x) })
@@ -77,7 +87,35 @@ if (d.mine.length) {
   if (DRY) say('  （--check 只看状态，不阻塞）')
   else { say('  ✗ 已中止：工作区不干净'); process.exit(1) }
 }
-if (DRY) { say('\n  （--check 到此为止：状态如上，没构建、没部署、没打 tag）'); process.exit(d.mine.length ? 1 : 0) }
+// 2026-12-01（GitHub 会话建议）：--check 顺便把「本批次会被 squash 成什么」打出来，
+//   **只读**（不 reset、不 commit），发版前先看一眼再真发 ✓
+if (DRY) {
+  say('\n══ 1.5. squash 预览（只读，不改历史）══')
+  const vv = (function () { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version } catch (_) { return '' } })()
+  const lastRel = (function () {
+    const list = out('git tag --sort=-creatordate').split(/\r?\n/).filter(Boolean)
+      .filter(function (x) { return /^v\d+\.\d+\.\d+$/.test(x) || /^release-\d{8}-\d+$/.test(x) })
+    return list[0] || ''
+  })()
+  const hasOrigin = !!out('git rev-parse --verify --quiet origin/main')
+  const originAnc = hasOrigin && (out('git merge-base --is-ancestor origin/main HEAD && echo yes') === 'yes')
+  const base = originAnc ? 'origin/main' : lastRel
+  say('  版本：' + (vv || '?') + '   baseline：' + (base || '（无）') + (originAnc ? '（已推送历史，不会重写）' : '（上次发版 tag）'))
+  if (base) {
+    const list = out('git log --no-merges --format="%h %s" ' + base + '..HEAD').split(/\r?\n/).filter(Boolean)
+    say('  本批次提交：' + list.length + ' 个')
+    list.slice(0, 12).forEach(function (l) { say('     ' + l) })
+    if (list.length > 12) say('     … 还有 ' + (list.length - 12) + ' 个')
+    if (list.length > 1) {
+      const title = (list[0] || '').replace(/^[0-9a-f]+\s+/, '')
+      say('  真发版会收成 1 个提交：feat(release): v' + vv + ' —— ' + (title.length > 50 ? title.slice(0, 50) + '…' : title))
+    } else {
+      say('  只有 1 个（或 0 个）提交 → 真发版不会 squash')
+    }
+  }
+  say('\n  （--check 到此为止：状态如上，没构建、没部署、没打 tag、没改历史）')
+  process.exit(d.mine.length ? 1 : 0)
+}
 
 /* ── 2. 全量测试 ───────────────────────────────────────── */
 step(2, '全量测试（红了就停）')

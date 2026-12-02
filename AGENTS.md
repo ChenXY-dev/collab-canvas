@@ -49,7 +49,8 @@ node tools/release-request.cjs <你的会话名> -m "<这次做了什么>" --tes
    原始提交范围记进 `.release/LOG.md`（`baseline..HEAD（N 个）`）以便追溯。
    - 目的：远端 `main` 一次发版一个提交，`git log origin/main..main` 仍然好读
    - `git reset --soft` **只动 HEAD**，不碰工作区 → 三个会话的未提交改动不受影响
-   - 例外：`--no-squash`（本批次不想收）；演练：`--squash-only`（只做 squash 就退出）
+   - **发版前先跑 `node tools/release.cjs --check`**：它会打印「本批次会被收成什么」（只读，不改历史）
+   - 例外：`--no-squash`（本批次不想收）；`--squash-only`（只做 squash 就退出，**建议在临时克隆里演练**）
 
 ## 硬性技术约定（历史踩过坑）
 
