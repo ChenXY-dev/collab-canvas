@@ -4,7 +4,7 @@ name: Publish to npm
 # 触发方式：在 GitHub 上发布一个 Release（打标签后点 Publish release）。
 #
 # 前置（一次性）：在 npm 上为本包配置 Trusted Publisher，指向
-#   仓库 godchen520/collab-canvas + 工作流文件 publish.yml
+#   仓库 ChenXY-dev/collab-canvas + 工作流文件 publish.yml
 on:
   release:
     types: [published]
