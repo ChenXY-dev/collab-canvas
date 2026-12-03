@@ -12,7 +12,7 @@
 | 开发会话 A/B | 各自功能开发 | 改自己的源码、跑自己那份测试、写交接单 | deploy / 打 tag / 重启 / push / `git add -A` |
 | 主人 | 定需求、点验收 | — | — |
 
-> 本地 ↔ 远端分界（2026-11-30 主人定）：`origin` = `github.com/godchen520/collab-canvas`。
+> 本地 ↔ 远端分界（2026-11-30 主人定）：`origin` = `github.com/ChenXY-dev/collab-canvas`。
 > 总监只 commit / 打**本地** tag；**推不推、什么时候推，由 GitHub 管理会话决定**。
 > 它要推什么，看 `git log origin/main..main` 与 `.release/LOG.md`。
 

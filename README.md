@@ -57,7 +57,7 @@
 ```bash
 # 1. 装进 profile（下面两种来源任选其一）
 dsh plugin --profile web add collab-canvas                      # 从 npm 装（推荐）
-dsh plugin --profile web add github:godchen520/collab-canvas     # 从 GitHub 装（跟随最新提交）
+dsh plugin --profile web add github:ChenXY-dev/collab-canvas     # 从 GitHub 装（跟随最新提交）
 
 # 2. 把 "collab-canvas" 加进 profile package.json 的 dsh.profile.bundles 数组
 #    （只加 dependencies 不加 bundles 的话，cordis.patch.yml 不会生效 —— 插件"装了但没启用"）
@@ -94,7 +94,7 @@ dsh web
 | **Host**（DSH Node 进程） | `dist/host.js` | 注册 9 个工具、HTTP 端点（`/api/canvas/*`）、画布状态与持久化、编辑器脚本 |
 | **Client**（浏览器页面） | `lib/client.js` | 注入编辑器 UI、划词栏、右键/长按菜单、与 Host 的 RPC |
 
-- `dist/host.js` 由 `src/host/*.js` 构建（`node tools/build.js`）
+- `dist/host.js` 由 `src/features/doc-canvas/*.js` 构建（`node tools/build.js`）
 - `lib/client.js` 由 `src/client/editor-panel.js` 同步而来（客户端为保证运行时不引入打包器，采用直接拼装）
 
 设计细节见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 [`docs/DESIGN.md`](docs/DESIGN.md)。
@@ -102,7 +102,7 @@ dsh web
 ## 开发
 
 ```bash
-npm run build         # src/host/*.js  → dist/host.js
+npm run build         # src/features/doc-canvas/*.js  → dist/host.js
 npm test              # 回归测试
 npm run verify        # 上线前总检（含真跑测试 + 部署一致性 + 文档检查）
 npm run deploy        # 一键搬运到 DSH 部署目录（--check 只看差异）
@@ -122,7 +122,7 @@ CCV_DEPLOY_DIR=/path/to/deployed/collab-canvas npm run deploy
 
 **生效方式**（两种别混）：
 
-- 改了 `src/host/*.js` → 搬运后必须**完全重启 `dsh web`**（刷新页面不够）
+- 改了 `src/features/doc-canvas/*.js` → 搬运后必须**完全重启 `dsh web`**（刷新页面不够）
 - 只改了客户端 → 搬运后**刷新页面**即可
 
 ## 兼容性

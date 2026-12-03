@@ -6,9 +6,9 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/godchen520/collab-canvas.git"
+    "url": "git+https://github.com/ChenXY-dev/collab-canvas.git"
   },
-  "homepage": "https://github.com/godchen520/collab-canvas#readme",
+  "homepage": "https://github.com/ChenXY-dev/collab-canvas#readme",
   "engines": {
     "node": ">=18"
   },
