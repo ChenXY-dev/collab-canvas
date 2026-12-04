@@ -5,12 +5,11 @@
 
 | 项 | 值 |
 |---|---|
-| 更新时间 | 2026/12/4 13:40（首次手写，下次发版自动生成） |
-| 版本（package.json） | 0.6.0 |
-| 最近发版 tag | v0.6.0 |
-| 测试 | 33 份 / 3,619 断言全绿 |
+| 更新时间 | 2026/12/4 16:41:54 |
+| 版本（package.json） | 0.6.1 |
+| 最近发版 tag | v0.6.1 |
+| 测试 | 3657 断言全绿 |
 | 部署校验 | verify-all 通过 |
-| npm | collab-canvas@0.6.0 已发布 |
-| web profile | spec ^0.6.0 · 已装 0.6.0 |
-| desktop profile | spec github:ChenXY-dev/collab-canvas · 已装 **0.5.0**（待桌面应用内更新） |
-| 换行符 | `.gitattributes` 统一为 CRLF（任何平台检出） |
+| 本批交接单 | 202612040810-ui-dev.md |
+| squash | 是 · 原始范围 origin/main..c823e78（6 个） |
+| 重启宿主 | 是 |
