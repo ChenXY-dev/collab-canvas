@@ -2,6 +2,25 @@
 
 本文件按版本倒序记录。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.6.1] - 2026-12-04
+
+修一个 P0：**UI 话布所有"写节点"的工具全灭**（`E_IO: Cannot add property id, object is not extensible`）。
+
+### Fixed
+
+- **根因**：DSH 工具层传给 `execute` 的 `args` 是深冻结的（`Object.freeze`）；
+  校验层会给缺 id 的节点**就地补 `id`** → 对冻结对象赋值抛 `TypeError` → 被包成 `E_IO`。
+  读操作不补字段所以一直正常 → 表面症状是"只能读、只能建空页"。
+- **修法**：`50-tools.js` 新增 `uiToolClone()`（JSON 深拷贝），
+  三处写入口（`ui_page_write` 的 `spec`、`ui_nodes_add` 的 `nodes`、`ui_node_update` 的 `patch`）
+  先深拷贝再进校验层。
+- **没有改 `40-store.js` 的校验语义**：HTTP 面板那条路传的是可写对象，动它反而增加风险。
+- 行为变化只有一处：工具写入时用副本，因此"补出来的 id"会真正落盘（修复前根本不落盘）。
+
+测试：`test-ui-tools` 新增 H 组 38 条（真 `Object.freeze` 入参）→ 653 通过；
+全量 33 份 / 3,657 断言全绿（基线 3,619，+38）。回滚：`git revert dc77e9f`。
+
+
 ## [0.6.0] - 2026-12-02
 
 主题：**UI 话布接入模型可见工具** —— 别的会话里的 AI 可以直接生成/修改设计稿。

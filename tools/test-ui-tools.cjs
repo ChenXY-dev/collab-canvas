@@ -621,6 +621,84 @@ async function main() {
   const bootSrc = readText(path.join(ROOT, HOST_DIR, '99-boot.js')) || ''
   ok(bootSrc.indexOf('initUiTools') >= 0, '99-boot.js 调用了 initUiTools（工具才真正注册）')
 
+  // ── 冻结入参回归（2026-12-04 主人实测的 bug）─────────────────────────
+  //   DSH 工具层把 args 深冻结 → 校验层给缺 id 的节点补 id 时抛
+  //   "Cannot add property id, object is not extensible"（ui_nodes_add / ui_page_write 全灭）。
+  //   这里必须用**真冻结**的入参复现，普通对象测不出来。
+  section('H 冻结入参：ui_nodes_add / ui_page_write 不能因为补 id 而崩')
+  const deepFreeze = function (v) {
+    if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+      Object.freeze(v)
+      Object.keys(v).forEach(function (k) { deepFreeze(v[k]) })
+    }
+    return v
+  }
+  const fzProj = '冻结项目'
+  let fzRes = await call('ui_project_create', { name: fzProj, size: [400, 900] })
+  ok(fzRes.ok === true, '冻结用例：建项目成功')
+  fzRes = await call('ui_page_create', { project: fzProj, name: '冻结页' })
+  ok(fzRes.ok === true, '冻结用例：建页成功')
+  const beforeRead = await call('ui_page_read', { project: fzProj, page: '冻结页' })
+  const beforeKids = ((beforeRead.spec && beforeRead.spec.root && beforeRead.spec.root.children) || []).length
+
+  // ① ui_nodes_add + 深冻结的 args
+  const addArgs = deepFreeze({
+    project: fzProj,
+    page: '冻结页',
+    nodes: [{ type: 'text', text: 'hi' }, { type: 'button', text: '去登录', variant: 'primary' }],
+  })
+  const addRes = await call('ui_nodes_add', addArgs)
+  eq(addRes.ok, true, 'ui_nodes_add 用冻结入参也能成功（历史 bug：E_IO not extensible）')
+  ok(Array.isArray(addRes.ids) && addRes.ids.length === 2 && addRes.ids.every(function (x) { return !!x }),
+    'ui_nodes_add 返回两个自动生成的 id')
+  ok(Object.isFrozen(addArgs.nodes[0]) && addArgs.nodes[0].id === undefined,
+    'ui_nodes_add 不改调用方传进来的节点（入参仍是冻结、仍没有 id）')
+
+  // ①·回读：节点真写进去了、id 自动生成了
+  const afterAdd = await call('ui_page_read', { project: fzProj, page: '冻结页' })
+  eq(afterAdd.ok, true, '冻结用例：add 之后回读成功')
+  const addKids = (afterAdd.spec && afterAdd.spec.root && afterAdd.spec.root.children) || []
+  eq(addKids.length, beforeKids + 2, '回读：add 的 2 个节点追加在原有节点之后（' + beforeKids + ' + 2）')
+  ok(addKids.slice(-2).every(function (n) { return !!n.id }), '回读：add 的节点都自动补了 id')
+
+  // ② ui_page_write + 深冻结的 spec（整页替换）
+  const readRes = await call('ui_page_read', { project: fzProj, page: '冻结页' })
+  ok(readRes.ok === true, '冻结用例：读页成功')
+  const specFrozen = deepFreeze({
+    name: '冻结页',
+    notes: ['一条备注'],
+    root: {
+      type: 'col', pad: 16, gap: 10,
+      children: [
+        { type: 'text', text: '标题', size: 20, weight: 700 },
+        { type: 'card', children: [{ type: 'text', text: '卡内文字' }] },
+      ],
+    },
+  })
+  const wRes = await call('ui_page_write',
+    deepFreeze({ project: fzProj, page: '冻结页', spec: specFrozen, baseVersion: readRes.rev }))
+  eq(wRes.ok, true, 'ui_page_write 用冻结入参也能成功（历史 bug：E_IO not extensible）')
+  ok(Object.isFrozen(specFrozen.root.children[1]), 'ui_page_write 不改调用方传进来的 spec（仍是冻结）')
+
+  // ③ 回读：整页替换后是 spec 的内容、id 自动生成、顺序对
+  const backRes = await call('ui_page_read', { project: fzProj, page: '冻结页' })
+  eq(backRes.ok, true, '冻结用例：写后回读成功')
+  const backRoot = backRes.spec && backRes.spec.root
+  eq(backRoot && backRoot.children.length, 2, '回读：整页替换后根下 2 个节点')
+  ok(!!(backRoot && backRoot.children[0] && backRoot.children[0].id), '回读：第一个节点有 id')
+  ok(backRoot && backRoot.children[1] && backRoot.children[1].type === 'card'
+    && backRoot.children[1].children && !!backRoot.children[1].children[0].id,
+    '回读：卡片里的子节点也自动补了 id')
+  eq(backRoot && backRoot.children[0] && backRoot.children[0].text, '标题', '回读：顺序与写入顺序一致')
+
+  // ④ 冻结的 patch 也不能崩
+  const uRes = await call('ui_node_update', deepFreeze({
+    project: fzProj, page: '冻结页', path: 'root.children[0]', patch: { text: '新标题' },
+  }))
+  eq(uRes.ok, true, 'ui_node_update 用冻结入参也能成功')
+  const afterUpd = await call('ui_page_read', { project: fzProj, page: '冻结页' })
+  eq(afterUpd.spec && afterUpd.spec.root.children[0].text, '新标题', 'update 之后回读是新标题')
+
   // 收尾
   try { fs.rmSync(base, { recursive: true, force: true }) } catch (_) {}
   console.log('\n  ────────────────────────')

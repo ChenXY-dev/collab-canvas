@@ -242,6 +242,29 @@ const prev = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').replace(/
 fs.writeFileSync(logPath, '# 发版记录\n\n' + lines.join('\n') + prev, 'utf8')
 say('  记录：.release/LOG.md')
 
+// 2026-12-04：当前状态单独一份（AGENTS.md 只放稳定规矩，不写会过期的版本号）
+const statusPath = path.join(ROOT, '.release', 'STATUS.md')
+const statusBody = [
+  '# 当前发布状态',
+  '',
+  '> 本文件由 `tools/release.cjs` 自动生成，**不要手改**。',
+  '> 会变的信息（版本、最近一次发版、测试数）都在这里；稳定规矩在 `AGENTS.md`。',
+  '',
+  '| 项 | 值 |',
+  '|---|---|',
+  '| 更新时间 | ' + stamp + ' |',
+  '| 版本（package.json） | ' + version + ' |',
+  '| 最近发版 tag | ' + finalTag + ' |',
+  '| 测试 | ' + (m ? m[1] + ' 断言全绿' : '全绿') + ' |',
+  '| 部署校验 | verify-all 通过 |',
+  '| 本批交接单 | ' + (requests.length ? requests.join('、') : '（无）') + ' |',
+  '| squash | ' + (squashDone ? '是 · 原始范围 ' + origRange : '否') + ' |',
+  '| 重启宿主 | ' + (RESTART ? '是' : '否') + ' |',
+  '',
+].join('\n')
+fs.writeFileSync(statusPath, statusBody, 'utf8')
+say('  状态：.release/STATUS.md')
+
 const doneDir = path.join(ROOT, '.release', 'done')
 fs.mkdirSync(doneDir, { recursive: true })
 requests.forEach(function (f) {

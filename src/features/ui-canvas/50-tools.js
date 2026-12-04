@@ -52,6 +52,17 @@
   }
   function uiToolRender(_args, v) { return [{ type: 'text', text: v }] }
   const UI_TOOL_OUTPUT = { schema: { type: 'string' }, render: uiToolRender }
+  // 🔴 DSH 工具层传给 execute 的 args 是**深冻结**的（Object.freeze）。
+  //   而 40-store 的严格校验会给缺 id 的节点补 id（`node.id = …`，就地赋值）→
+  //   直接把 args 里的对象交给校验层会抛 TypeError:
+  //   "Cannot add property id, object is not extensible"（2026-12-04 主人实测：
+  //   ui_nodes_add / ui_page_write 全部 E_IO，读操作正常）。
+  //   所以凡是会被校验/写入层"补字段"的入参，一律先深拷贝成可写副本。
+  function uiToolClone(v) {
+    if (v === undefined || v === null) return v
+    if (typeof v !== 'object') return v
+    try { return JSON.parse(JSON.stringify(v)) } catch (_) { return v }
+  }
   function uiToolStr(args, key) {
     const v = args ? args[key] : undefined
     return typeof v === 'string' ? v.trim() : ''
@@ -460,7 +471,8 @@
       execute: uiToolWrap(async function (args) {
         const projectName = uiToolStr(args, 'project')
         if (!projectName) return uiToolFail('E_BAD_ARGS', 'project 必须为非空字符串（项目名）')
-        const spec = args.spec
+        // 入参是冻结的（见 uiToolClone 的注释）→ 先深拷贝，校验/补 id 都在副本上做
+        const spec = uiToolClone(args.spec)
         if (!uiStorePlainObject(spec)) return uiToolFail('E_BAD_ARGS', 'spec 必须是页面 JSON 对象（含 root 节点树）')
         const got = uiToolReadPage(projectName, args.page)
         if (!got.ok) return got.fail
@@ -546,6 +558,8 @@
         if (!Array.isArray(nodes) || !nodes.length) {
           return uiToolFail('E_BAD_ARGS', 'nodes 必须是非空数组（每个元素是一个节点对象）')
         }
+        // 入参是冻结的（见 uiToolClone 的注释）→ 深拷贝，校验补 id 时写在副本上
+        nodes = uiToolClone(nodes)
         if (nodes.length > UI_TOOL_ADD_MAX) {
           return uiToolFail('E_BAD_ARGS', '一次最多加 ' + UI_TOOL_ADD_MAX + ' 个节点（分几次写，面板更好撤销）')
         }
@@ -597,7 +611,8 @@
         if (!projectName) return uiToolFail('E_BAD_ARGS', 'project 必须为非空字符串（项目名）')
         const nodePath = uiToolStr(args, 'path')
         if (!nodePath) return uiToolFail('E_BAD_ARGS', 'path 必须为非空字符串（例 root.children[0]）')
-        const patch = args.patch
+        // 入参是冻结的（见 uiToolClone 的注释）→ 深拷贝，避免把冻结的值塞进页面树
+        const patch = uiToolClone(args.patch)
         if (!uiStorePlainObject(patch)) {
           return uiToolFail('E_BAD_ARGS', 'patch 必须是对象（{字段: 新值}；传 null 表示删掉该字段）')
         }

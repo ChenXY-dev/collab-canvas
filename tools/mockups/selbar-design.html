@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>划词栏 · 设计感方案</title>
+<style>
+  :root{
+    --ink:#15171a; --ink2:#5b6472; --ink3:#8b94a3;
+    --line:#e5e8ee; --line2:#d7dce5; --surface:#fff; --hover:#eef2f8;
+    --brand:#2f6fed; --brandBg:#eaf1ff; --danger:#d64545;
+    --shadow1:0 2px 8px rgba(16,24,40,.10), 0 12px 32px rgba(16,24,40,.12);
+    --shadow2:0 1px 2px rgba(16,24,40,.06), 0 8px 24px rgba(16,24,40,.10);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#eef1f5;color:var(--ink);
+    font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+  .wrap{width:1240px;margin:0 auto;padding:20px 0 40px}
+  h1{font-size:15px;margin:0 0 4px 20px}
+  .sub{margin:0 0 16px 20px;color:var(--ink2);font-size:12px}
+  .card{background:var(--surface);border:1px solid var(--line2);border-radius:12px;
+    margin:0 0 16px;overflow:hidden;box-shadow:var(--shadow2)}
+  .tag{display:flex;gap:10px;align-items:baseline;padding:8px 14px;border-bottom:1px solid var(--line);
+    background:#fafbfc;font-size:12px;color:var(--ink2)}
+  .tag b{color:var(--ink);font-size:12.5px}
+  .stage{position:relative;height:150px;background:#fbfcfd;padding:26px 26px}
+  .doc{max-width:520px;color:#333a45;line-height:1.9;font-size:13px}
+  .doc mark{background:#cfe3ff;padding:1px 0}
+  .doc b{font-weight:600}
+
+  /* ── 现状：一条大工具栏（模拟） ── */
+  .bar-now{position:absolute;left:150px;top:64px;display:flex;align-items:center;gap:2px;
+    background:#fff;border:1px solid var(--line2);border-radius:6px;padding:3px 4px;
+    box-shadow:0 2px 6px rgba(16,24,40,.12);font-size:12px;color:#333a45}
+  .bar-now span{padding:3px 6px;border-radius:4px}
+  .bar-now .sep{width:1px;height:14px;background:var(--line);padding:0;margin:0 2px}
+  .bar-now .ask{display:inline-flex;align-items:center;gap:4px;color:#333a45}
+  .bar-now .ic{font-size:11px;opacity:.75}
+
+  /* ── 方案 A：主按钮 + 图标组 ── */
+  .bar-a{position:absolute;left:150px;top:64px;display:flex;align-items:center;gap:10px;
+    background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px 8px;box-shadow:var(--shadow1)}
+  .bar-a .primary{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:8px;
+    background:var(--brand);color:#fff;font-size:12.5px;font-weight:600;letter-spacing:.2px}
+  .bar-a .grp{display:flex;align-items:center;gap:2px}
+  .bar-a .ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:8px;
+    color:#4a5462;font-size:13px}
+  .bar-a .ib.on{background:var(--hover);color:var(--ink)}
+  .bar-a .vr{width:1px;height:18px;background:var(--line);margin:0 4px}
+
+  /* ── 方案 B：分段胶囊（无边框底色） ── */
+  .bar-b{position:absolute;left:150px;top:64px;display:flex;align-items:center;gap:6px;padding:5px;
+    background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-radius:999px;
+    box-shadow:0 1px 2px rgba(16,24,40,.06),0 10px 28px rgba(16,24,40,.14)}
+  .bar-b .primary{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 14px;border-radius:999px;
+    background:#111418;color:#fff;font-size:12.5px;font-weight:600}
+  .bar-b .grp{display:flex;gap:1px;background:#f2f4f8;border-radius:999px;padding:2px}
+  .bar-b .ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;
+    color:#4a5462;font-size:13px}
+  .bar-b .ib.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(16,24,40,.10)}
+  .bar-b .more{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;
+    border-radius:999px;color:#6b7482}
+
+  /* ── 方案 C：紧凑分段 + 强调色描边 ── */
+  .bar-c{position:absolute;left:150px;top:64px;display:flex;align-items:stretch;background:#fff;
+    border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow1);overflow:hidden}
+  .bar-c .seg{display:flex;align-items:center;gap:2px;padding:5px 6px}
+  .bar-c .ask{display:inline-flex;align-items:center;gap:6px;padding:0 12px;background:var(--brandBg);
+    color:var(--brand);font-size:12.5px;font-weight:600;border-right:1px solid var(--line)}
+  .bar-c .ib{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;
+    color:#4a5462;font-size:12.5px}
+  .bar-c .ib.on{background:var(--hover)}
+  .bar-c .vr{width:1px;background:var(--line);margin:6px 4px}
+  .bar-c .more{width:26px;display:inline-flex;align-items:center;justify-content:center;color:#6b7482;
+    border-left:1px solid var(--line)}
+
+  /* 选区示意 */
+  .sel{position:absolute;left:150px;top:56px;width:300px;height:20px;background:#cfe3ff;opacity:.55;border-radius:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>划词栏 · 设计感</h1>
+  <p class="sub">结构全保留（问AI + 标题/对齐 + 格式 + 更多）。只改视觉：尺寸节奏、图标质感、层级与阴影、主次关系。</p>
+
+  <!-- 现状 -->
+  <div class="card">
+    <div class="tag"><b>现状</b><span>13 个元素挤成一条，主次不分，边框+浅灰底显得"工具条"，没有浮层感</span></div>
+    <div class="stage">
+      <div class="sel"></div>
+      <div class="doc">在 9000 米高空，GPS 信号丢失。李伟把<b>气压高度计</b>的读数报给张薇，让她按余量重新算下落时间。</div>
+      <div class="bar-now">
+        <span class="ask"><span class="ic">◍</span>问AI</span>
+        <span class="sep"></span>
+        <span>H</span><span class="sep"></span><span>≡</span><span class="sep"></span>
+        <span><b>B</b></span><span><i>I</i></span><span><s>S</s></span><span><u>U</u></span>
+        <span>▨</span><span>⌫</span><span class="sep"></span><span>⋮</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- A -->
+  <div class="card">
+    <div class="tag"><b>方案 A · 主按钮 + 图标组</b><span>问AI 变品牌色主按钮；格式图标 30×30 圆角 8；分三组，细竖线分隔</span></div>
+    <div class="stage">
+      <div class="sel"></div>
+      <div class="doc">在 9000 米高空，GPS 信号丢失。李伟把<b>气压高度计</b>的读数报给张薇，让她按余量重新算下落时间。</div>
+      <div class="bar-a">
+        <span class="primary">✦ 问 AI</span>
+        <span class="vr"></span>
+        <span class="grp"><span class="ib on">H2</span><span class="ib">≡</span></span>
+        <span class="vr"></span>
+        <span class="grp"><span class="ib on"><b>B</b></span><span class="ib"><i>I</i></span><span class="ib"><s>S</s></span><span class="ib"><u>U</u></span><span class="ib">🖍</span><span class="ib">⌫</span></span>
+        <span class="vr"></span>
+        <span class="grp"><span class="ib">⋮</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="card">
+    <div class="tag"><b>方案 B · 分段胶囊</b><span>整体 999px 胶囊 + 毛玻璃；格式组自带浅底槽，选中项是"浮起的小白块"</span></div>
+    <div class="stage">
+      <div class="sel"></div>
+      <div class="doc">在 9000 米高空，GPS 信号丢失。李伟把<b>气压高度计</b>的读数报给张薇，让她按余量重新算下落时间。</div>
+      <div class="bar-b">
+        <span class="primary">✦ 问 AI</span>
+        <span class="grp"><span class="ib on">H2</span><span class="ib">≡</span></span>
+        <span class="grp"><span class="ib on"><b>B</b></span><span class="ib"><i>I</i></span><span class="ib"><s>S</s></span><span class="ib"><u>U</u></span><span class="ib">🖍</span><span class="ib">⌫</span></span>
+        <span class="more">⋮</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="card">
+    <div class="tag"><b>方案 C · 分段面板</b><span>左段「问AI」用品牌浅底并贯通上下；右侧图标紧凑 28px；更省横向空间</span></div>
+    <div class="stage">
+      <div class="sel"></div>
+      <div class="doc">在 9000 米高空，GPS 信号丢失。李伟把<b>气压高度计</b>的读数报给张薇，让她按余量重新算下落时间。</div>
+      <div class="bar-c">
+        <span class="ask">✦ 问 AI</span>
+        <span class="seg"><span class="ib on">H2</span><span class="ib">≡</span></span>
+        <span class="vr"></span>
+        <span class="seg"><span class="ib on"><b>B</b></span><span class="ib"><i>I</i></span><span class="ib"><s>S</s></span><span class="ib"><u>U</u></span><span class="ib">🖍</span><span class="ib">⌫</span></span>
+        <span class="more">⋮</span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
