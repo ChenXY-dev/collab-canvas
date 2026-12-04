@@ -1,0 +1,29 @@
+# 换行符纪律（2026-12-04 定）
+#
+# 背景：本仓库在 Windows 上开发，本地 core.autocrlf=true → 工作区是 CRLF；
+#   而 blob 里存的是 LF。GitHub 的 Linux runner 上 autocrlf=false → 检出成 LF
+#   → 「源码必须是 CRLF」那类测试在 CI 上假红（本机永远复现不了）。
+#
+# 所以在这里**把规则写进仓库**，不依赖任何人的本地 git 配置：
+#   · text=auto    ：仍按文本处理（blob 里存 LF，diff 正常）
+#   · eol=crlf     ：**任何平台检出都是 CRLF**（Linux CI 也是）
+#
+# 这样 test-ui-tools 的「源码 CRLF」断言在任何平台都成立，
+# GitHub 那边的 workflow 补丁（TZ / dos2unix 之类）都不再需要。
+* text=auto eol=crlf
+
+# 二进制：不走换行转换（否则 git 会试图"规范化"，图片/压缩包会被弄坏）
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.zip binary
+*.zst binary
+*.gz binary
+*.woff binary
+*.woff2 binary
+
+# 明确保持 LF 的少数文件（脚本要在 Linux 的 shell 里直接执行）
+*.sh text eol=lf
