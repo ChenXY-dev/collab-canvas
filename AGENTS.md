@@ -54,6 +54,13 @@ node tools/release-request.cjs <你的会话名> -m "<这次做了什么>" --tes
    - 发版前先跑 `node tools/release.cjs --check`（只读：打印 squash 预览）
    - `--squash-only` 会**真的改写历史**，只建议在临时克隆里演练
 
+8. **版本号：内测版 vs 正式版（2026-12-27 主人定）**
+   - **本地发出来、还没上 GitHub 的 → 内测版**：版本号带 **`-dev` 后缀**（如 `0.7.2-dev`，tag 用 `v0.7.2-dev`）
+   - **正式版** = 已经发布在 GitHub 上的（GitHub 管理会话 push main + tag + Release / npm publish 之后）→ 不带后缀（如 `0.7.1`）
+   - 正式版号从 GitHub 上一个正式版**续号**（2026-12-27 时最新正式版是 v0.6.1 → 下一号 0.7.1）
+   - 总监本地发版默认发**内测号**（带 `-dev`）；「转正」（去掉 `-dev`、打正式 tag）由 GitHub 管理会话在推送/发布时做
+   - 例：本地 `0.7.2-dev` → GitHub 正式版 `0.7.2`；没上 GitHub 的号不许叫「正式版」
+
 ## 硬性技术约定（历史踩过坑）
 
 - **UI 话布 与 话布文档 必须解耦**：不许跨侧引用符号、端点、目录（守卫 `node tools/test-ui-decouple.cjs`）
