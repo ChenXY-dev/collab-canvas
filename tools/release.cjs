@@ -99,8 +99,15 @@ if (DRY) {
   })()
   const hasOrigin = !!out('git rev-parse --verify --quiet origin/main')
   const originAnc = hasOrigin && (out('git merge-base --is-ancestor origin/main HEAD && echo yes') === 'yes')
-  const base = originAnc ? 'origin/main' : lastRel
-  say('  版本：' + (vv || '?') + '   baseline：' + (base || '（无）') + (originAnc ? '（已推送历史，不会重写）' : '（上次发版 tag）'))
+  // 与第 2.5 步同一规则：两个候选里取更新的那个
+  const dryCandidates = [lastRel, originAnc ? 'origin/main' : ''].filter(Boolean)
+  let base = ''
+  for (const c of dryCandidates) {
+    if (!base) { base = c; continue }
+    if (out('git merge-base --is-ancestor ' + base + ' ' + c + ' && echo yes') === 'yes') base = c
+  }
+  say('  版本：' + (vv || '?') + '   baseline：' + (base || '（无）')
+    + (base === 'origin/main' ? '（已推送历史，不会重写）' : '（上次发版 tag）'))
   if (base) {
     const list = out('git log --no-merges --format="%h %s" ' + base + '..HEAD').split(/\r?\n/).filter(Boolean)
     say('  本批次提交：' + list.length + ' 个')
@@ -140,10 +147,20 @@ const lastRelTag = (function () {
   return list[0] || ''
 })()
 const originMain = out('git rev-parse --verify --quiet origin/main') ? 'origin/main' : ''
-const originIsAncestor = originMain ? (out('git merge-base --is-ancestor origin/main HEAD && echo yes') === 'yes') : false
-const baseline = originIsAncestor ? originMain : lastRelTag
+const isAnc = function (base) { return base ? (out('git merge-base --is-ancestor ' + base + ' HEAD && echo yes') === 'yes') : false }
+// 2026-12-05 修：两个候选里取**更新**的那个作为 baseline。
+//   原来无条件优先 origin/main → 如果上一次发版的 tag 比 origin/main 更新（还没推上去就被又发了一版），
+//   会把「已经打过 tag 的发版提交」也收进 squash → 旧 tag 变成孤儿 ✗
+const candidates = [lastRelTag, originMain].filter(isAnc)
+let baseline = ''
+for (const c of candidates) {
+  if (!baseline) { baseline = c; continue }
+  // baseline 是 c 的祖先 → c 更新
+  if (out('git merge-base --is-ancestor ' + baseline + ' ' + c + ' && echo yes') === 'yes') baseline = c
+}
+const baselineIsOrigin = baseline === 'origin/main'
 say('  版本：' + version + '   baseline：' + (baseline || '（无可用基线，跳过 squash）')
-  + (originIsAncestor ? '（已推送历史，绝不重写）' : '（上次发版 tag）'))
+  + (baselineIsOrigin ? '（已推送历史，绝不重写）' : '（上次发版 tag，比 origin/main 更新）'))
 
 let batch = []
 let squashDone = false
@@ -278,12 +295,19 @@ if (RESTART) {
   const ps = path.join(ROOT, 'tools', 'restart-dsh-web.ps1')
   if (!fs.existsSync(ps)) say('  ✗ 找不到 tools/restart-dsh-web.ps1')
   else {
+    // 2026-12-05 主人要求：重启必须发生在「这一轮对话说完之后」。
+    //   我自己没法在"回复之后"执行任何东西（工具调用都在回复之前），
+    //   所以改用延迟：默认 180 秒后再动手 —— 足够让这一轮把话说完。
+    //   想立刻重启：node tools/restart-host.cjs
+    const delayIdx = process.argv.indexOf('--restart-delay')
+    const delay = delayIdx >= 0 ? (parseInt(process.argv[delayIdx + 1], 10) || 180) : 180
     // 脱离当前进程树启动，避免被工具调用回收（之前踩过）
-    const cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + ps + '"'
+    const cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + ps + '" -DelaySec ' + delay
     const r = spawnSync('powershell.exe', ['-NoProfile', '-Command',
       "([wmiclass]'Win32_Process').Create('" + cmd.replace(/'/g, "''") + "') | ForEach-Object { $_.ProcessId }"],
     { cwd: ROOT, encoding: 'utf8' })
-    say('  重启脚本已排队（约 45 秒后生效）：' + String(r.stdout || '').trim())
+    say('  重启已排队：' + delay + ' 秒后生效（' + Math.round(delay / 60) + ' 分钟）—— 这一轮回复不会被它打断')
+    say('  想立刻重启：node tools/restart-host.cjs')
   }
 } else {
   say('\n  （没重启宿主：本次只改了前端/视图；改了 src/features/** 的路由或工具要加 --restart）')

@@ -22,6 +22,7 @@
 //   ⑥ ＋页面 / 重命名 / 删除 / 排序 → 对应接口被调用，并重新拉列表
 //   ⑦ 导出 JSON/HTML：请求参数正确；HTML 的 section 数 = 项目页数
 //   ⑧ 没有改动就绝不发写请求（也不乱挂 beforeunload）
+//   · 模块加载：渲染器与视图 URL 都带同一个 v=EXPECT_VIEW2_VERSION（2026-12-05：防旧 renderer 缓存）
 //
 // 环境变量 CCV_UI2_SRC：指向另一份源码（默认本仓库那份）。
 //   用途：拿空文件跑同一份断言，证明这些断言对"没有实现"是真会红的（红→绿证据）。
@@ -339,6 +340,15 @@ function makeElStub(tag) {
   return el
 }
 
+/* 自动刷新 watch 的回包（任务书④~⑨）：默认一套稳定指纹，用例改哪个字段就传哪个 */
+function watchPayload(over) {
+  return Object.assign({
+    ok: true, project: 'pj-a',
+    projectRev: 'pr1', pagesRev: 'ps1', pageRev: 'pv1',
+    order: ['p-1', 'p-2'], ids: ['p-1', 'p-2'],
+  }, over || {})
+}
+
 function makeEnv(opt) {
   opt = opt || {}
   const clock = makeClock()
@@ -362,6 +372,7 @@ function makeEnv(opt) {
     projectRenames: [],
     projectDeletes: [],
     pageDuplicates: [],
+    watch: [],            // 自动刷新轮询：每次 GET /v2/watch 的查询参数
   }
   const projectList = (opt.projects || [
     { id: 'pj-1', name: 'pj-a', size: [400, 900], platform: 'web', pages: 2, updatedAt: 't' },
@@ -451,6 +462,7 @@ function makeEnv(opt) {
 
   const documentStub = {
     _listeners: docListeners,
+    visibilityState: 'visible',   // 自动刷新轮询只在可见时跑；用例可改成 hidden 再触发事件
     createElement: function (tag) {
       const el = makeElStub(tag)
       el._doc = documentStub
@@ -524,6 +536,32 @@ function makeEnv(opt) {
     if (u.indexOf('/api/canvas/ui/v2/ping') === 0) {
       if (typeof opt.ping === 'function') return opt.ping()
       return jsonRes(200, { ok: true, version: 2 })
+    }
+    // 自动刷新：GET /v2/watch 轻量指纹
+    //   默认 404 = 老宿主/没实现 → 客户端必须静默失败（不弹红条、不刷屏），
+    //   这样老用例的请求计数不会被轮询污染；需要自动刷新用例时传 opt.watch。
+    if (/\/api\/canvas\/ui\/v2\/watch$/.test(u.split('?')[0]) && method === 'GET') {
+      const q = {}
+      const qi = u.indexOf('?')
+      if (qi >= 0) {
+        u.slice(qi + 1).split('&').forEach(function (kv) {
+          if (!kv) return
+          const at = kv.indexOf('=')
+          const k = at < 0 ? kv : kv.slice(0, at)
+          const v = at < 0 ? '' : kv.slice(at + 1)
+          q[decodeURIComponent(k)] = decodeURIComponent(v)
+        })
+      }
+      rec.watch.push(q)
+      if (typeof opt.watch === 'function') {
+        const r = opt.watch(q, rec)
+        if (r && typeof r === 'object' &&
+          (Object.prototype.hasOwnProperty.call(r, 'json') || Object.prototype.hasOwnProperty.call(r, 'status'))) {
+          return jsonRes(r.status || 200, r.json || {})
+        }
+        return jsonRes(200, r || {})
+      }
+      return jsonRes(404, { ok: false, error: '测试桩没实现 watch（老宿主）' })
     }
 
     // 项目列表
@@ -632,8 +670,11 @@ function makeEnv(opt) {
       const r = isReplace
         ? ((typeof opt.replaceResponse === 'function') ? opt.replaceResponse(body, env) : { status: 200, json: { ok: true, rev: nextPatchRev() } })
         : ((typeof opt.patchResponse === 'function') ? opt.patchResponse(body, env) : { status: 200, json: { ok: true, rev: nextPatchRev() } })
-      if (r && r.status === 200 && r.json && r.json.ok && r.json.rev) revs[body.id] = r.json.rev
-      return jsonRes((r && r.status) || 200, (r && r.json) || {})
+      // 支持返回 Promise（自动刷新用例要挂住写请求，模拟"队列 busy"）
+      return Promise.resolve(r).then(function (rr) {
+        if (rr && rr.status === 200 && rr.json && rr.json.ok && rr.json.rev) revs[body.id] = rr.json.rev
+        return jsonRes((rr && rr.status) || 200, (rr && rr.json) || {})
+      })
     }
     // 建页
     if (/\/api\/canvas\/ui\/v2\/page\/create$/.test(u.split('?')[0]) && method === 'POST') {
@@ -842,8 +883,22 @@ async function main() {
         const b = env.rec.requests.findIndex(function (r) { return r.url.indexOf('/api/canvas/ui/ui-view2.js') === 0 })
         return a >= 0 && b > a
       })())
-    ok('v2 视图模块请求带了期望版本参数 v=v2-2026-11-30',
-      !!env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 && r.url.indexOf('v=v2-2026-11-30') >= 0 }))
+    ok('v2 视图模块请求带了期望版本参数 v=v2-2026-12-15（视图版本常量）',
+      !!env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 && r.url.indexOf('v=v2-2026-12-15') >= 0 }))
+    // 2026-12-05 主人报「渲染层没实现 x/y」→ 实为浏览器缓存了旧 renderer：
+    //   渲染器请求以前不带版本参数（视图带了），老浏览器 fetch 命中内存缓存继续用旧 ui-canvas.js。
+    //   锁死：渲染器 URL 必须带 v=，而且与视图同一个版本号（发版后浏览器一定拿到新 renderer）。
+    ok('渲染器模块请求也带版本参数 v=，且与视图同一版本号（防浏览器缓存旧 renderer）',
+      (function () {
+        const verOf = function (u) { const m = /[?&]v=([^&]*)$/.exec(String(u)); return m ? m[1] : '' }
+        const viewReq = env.rec.requests.find(function (r) { return r.url.indexOf('/ui-view2.js') >= 0 })
+        const renReq = env.rec.requests.find(function (r) { return r.url.indexOf('/ui-canvas.js') >= 0 })
+        return !!(viewReq && renReq && verOf(viewReq.url) && verOf(renReq.url) === verOf(viewReq.url))
+      })(),
+      (function () {
+        const renReq = env.rec.requests.find(function (r) { return r.url.indexOf('/ui-canvas.js') >= 0 })
+        return '渲染器请求：' + (renReq ? renReq.url : '无')
+      })())
 
     ok('挂载了视图', !!m && m.el === env.hostEl)
     ok('mount 传 project.name = pj-a', m && m.opts.project && m.opts.project.name === 'pj-a')
@@ -988,7 +1043,7 @@ async function main() {
       m.refreshCalls[0] && m.refreshCalls[0].root.children[0].text === '服务器内容',
       m.refreshCalls[0] && JSON.stringify(m.refreshCalls[0].root))
     env.render()
-    ok('DOM 上出现冲突提示「这一页已被别处改动，已刷新」', hasText(env.tree, '这一页已被别处改动，已刷新'))
+    ok('DOM 上出现冲突提示（页面已被 AI 修改，已刷新）', hasText(env.tree, '页面已被 AI 修改，已刷新'))
     ok('提示里有「重试我的改动」按钮', !!byAttr(env.tree, 'data-ccv-v2-retry-ops'))
     ok('没有把 409 当成普通失败弹红条（走提示条而不是错误条）',
       !env.tree.children.some(function (c) { return c && c.props && c.props['data-ccv-v2-error'] }))
@@ -1094,7 +1149,13 @@ async function main() {
   section('⑧ 没有未保存改动时绝不发写请求')
   try {
     const env = await bootInner({})
-    const before = env.rec.requests.length
+    // 自动刷新会周期性 GET /v2/watch（只读）：计数时把它排掉，本用例只关心写请求
+    const requestCount = function () {
+      return env.rec.requests.filter(function (r) {
+        return !/\/api\/canvas\/ui\/v2\/watch$/.test(String(r.url).split('?')[0])
+      }).length
+    }
+    const before = requestCount()
     await env.clock.tick(2000)
     await tick(12)
     env.render()
@@ -1108,7 +1169,8 @@ async function main() {
     cb.onDirtyChange(false)
     await env.clock.tick(1000)
     await tick(10)
-    ok('onDirtyChange(false) 也不触发任何请求', env.rec.requests.length === before, '多了 ' + (env.rec.requests.length - before))
+    ok('onDirtyChange(false) 也不触发任何请求', requestCount() === before,
+      '多了 ' + (requestCount() - before) + '（watch 轮询不计）')
     env.rt.cleanupAll()
   } catch (e) { ok('用例 ⑧ 不抛错', false, e && e.stack) }
 
@@ -1121,7 +1183,7 @@ async function main() {
     global.window = env.win
     env.render()
     await settle(env, 24)
-    ok('版本不符时界面显示可读错误', hasText(env.tree, 'v2 视图版本不符') && hasText(env.tree, 'v2-2026-11-30'),
+    ok('版本不符时界面显示可读错误', hasText(env.tree, 'v2 视图版本不符') && hasText(env.tree, 'v2-2026-12-15'),
       allText(env.tree).slice(0, 240))
     ok('版本不符不会去拉项目数据（停在错误态）', reqOf(env, '/v2/projects').length === 0)
     env.rt.cleanupAll()
@@ -1223,8 +1285,9 @@ async function main() {
     env.fireDoc('keydown', { key: 'Escape' })
     env.render()
     ok('Esc 收起 ⋯ 菜单', !env.elIn('[data-ccv-v2-project-menu-panel]'))
-    // 关掉面板后 document 监听要摘干净
-    ok('面板全收起后没留 document 监听', env.docListenerCount() === 0, '实际 ' + env.docListenerCount())
+    // 关掉面板后 document 监听要摘干净（visibilitychange 是自动刷新常驻的，不算）
+    const transientDoc = env.document._listeners.filter(function (l) { return l.type !== 'visibilitychange' }).length
+    ok('面板全收起后没留 document 监听', transientDoc === 0, '实际 ' + transientDoc)
     env.rt.cleanupAll()
 
     // 重命名失败（409 重名）→ 浮层里就地红字
@@ -1472,12 +1535,311 @@ async function main() {
     env.rt.cleanupAll()
   } catch (e) { ok('用例 ⑰ 不抛错', false, e && e.stack) }
 
+  /* ── ⑱ 自动刷新（任务书④~⑨）：watch 轮询 → 静默重拉；busy 不覆盖；隐藏/卸载停表 ── */
+  section('⑱ 自动刷新 watch：1.5 秒轮询 → 三种指纹静默重拉；busy 不覆盖；隐藏/卸载停表')
+  try {
+    // ④ 挂载后 ≤1.5 秒发出第一次 watch（先打基线），之后每 1.5 秒一轮
+    {
+      const env = await bootInner({ watch: function () { return watchPayload() } })
+      eq(env.rec.watch.length, 0, 'W0 定时器已排上但还没到点（settle 不推进假时钟）')
+      await env.clock.tick(1500)
+      await tick(8)
+      ok('W1 挂载后 1.5 秒内发出了第一次 watch 请求', env.rec.watch.length >= 1)
+      eq(env.rec.watch[0] && { project: env.rec.watch[0].project, page: env.rec.watch[0].page },
+        { project: 'pj-a', page: 'p-1' }, 'W2 watch 带当前项目 + 当前页')
+      const n1 = env.rec.watch.length
+      await env.clock.tick(1500)
+      await tick(8)
+      ok('W3 之后每 1.5 秒继续轮询（不是只拉一次）', env.rec.watch.length > n1)
+      env.rt.cleanupAll()
+    }
+
+    // ⑤ pageRev 变 → 只静默重拉当前页（view.refresh 保缩放/滚动），不重拉项目列表
+    {
+      let rev = 'pv1'
+      const env = await bootInner({ watch: function () { return watchPayload({ pageRev: rev }) } })
+      await env.clock.tick(0)
+      await tick(6)   // 先建立基线
+      const m = env.lastMount()
+      const getsBefore = getReqs(env).length
+      const projectsBefore = env.rec.projects.length
+      const mountsBefore = env.rec.mounts.length
+      rev = 'pv2'
+      await env.clock.tick(1500)
+      await tick(10)
+      eq(getReqs(env).length, getsBefore + 1, 'W4 pageRev 变 → 重拉当前页（page/get +1）')
+      eq(lastReq(env, '/v2/page/get').body, { project: 'pj-a', id: 'p-1' }, 'W5 重拉的就是当前页 p-1')
+      eq(env.rec.projects.length, projectsBefore, 'W6 pageRev 变不重拉项目列表')
+      eq(env.rec.mounts.length, mountsBefore, 'W7 走 view.refresh 不重建视图（mount 次数不变）')
+      eq(m.refreshCalls.length, 1, 'W8 view.refresh 被调用（缩放/滚动由视图自己保住）')
+      eq(env.rec.patches.length, 0, 'W9 自动刷新只读，绝不发写请求')
+      env.rt.cleanupAll()
+    }
+
+    // ⑥ order / pagesRev 变 → 重拉页面列表；当前页被删 → 自动选第一页
+    {
+      let order = ['p-1', 'p-2']
+      let ids = ['p-1', 'p-2']
+      let pagesRev = 'ps1'
+      const env = await bootInner({
+        watch: function () { return watchPayload({ order: order, ids: ids, pagesRev: pagesRev }) },
+      })
+      await env.clock.tick(0)
+      await tick(6)
+      const pagesBefore = reqOf(env, '/v2/pages').length
+      // 别处把两页顺序换了
+      order = ['p-2', 'p-1']
+      pagesRev = 'ps2'
+      env.pagesByProject['pj-a'] = [env.pagesByProject['pj-a'][1], env.pagesByProject['pj-a'][0]]
+      await env.clock.tick(1500)
+      await tick(12)
+      eq(reqOf(env, '/v2/pages').length, pagesBefore + 1, 'W10 order 变 → 重拉页面列表（/v2/pages +1）')
+      eq(env.lastMount() && env.lastMount().opts.page.id, 'p-1', 'W11 当前页还在 → 仍是 p-1，不跳页')
+      // 再模拟当前页被别处删掉 → 自动落到第一页
+      env.pagesByProject['pj-a'] = [env.pagesByProject['pj-a'][0]]
+      delete env.pagesData['p-1']
+      order = ['p-2']
+      ids = ['p-2']
+      pagesRev = 'ps3'
+      await env.clock.tick(1500)
+      await tick(16)
+      eq(env.lastMount() && env.lastMount().opts.page.id, 'p-2', 'W12 当前页被删 → 自动选第一页 p-2')
+      env.rt.cleanupAll()
+    }
+
+    // ⑥b projectRev 变 → 刷新项目信息 + 页面列表（项目尺寸改了，当前页折算跟着变）
+    {
+      let projectRev = 'pr1'
+      const env = await bootInner({ watch: function () { return watchPayload({ projectRev: projectRev }) } })
+      await env.clock.tick(0)
+      await tick(6)
+      const projectsBefore = env.rec.projects.length
+      const pagesBefore = reqOf(env, '/v2/pages').length
+      projectRev = 'pr2'
+      env.projectList[0].size = [420, 860]
+      await env.clock.tick(1500)
+      await tick(12)
+      eq(env.rec.projects.length, projectsBefore + 1, 'W13b projectRev 变 → 重拉项目信息（/projects +1）')
+      eq(reqOf(env, '/v2/pages').length, pagesBefore + 1, 'W14b projectRev 变 → 同时重拉页面列表')
+      const m = env.lastMount()
+      ok('W15b 项目新尺寸已折算进刷新的页面（当前页 size=null → [420,860]）',
+        !!(m && m.refreshCalls.length && JSON.stringify(m.refreshCalls[m.refreshCalls.length - 1].size) === '[420,860]'),
+        m && JSON.stringify(m.refreshCalls.length ? m.refreshCalls[m.refreshCalls.length - 1].size : null))
+      env.rt.cleanupAll()
+    }
+
+    // ⑦ 有未保存队列时收到变化 → 不覆盖；队列清空后补一次 + toast
+    {
+      let pageRev = 'pv1'
+      let patchStarted = false
+      let releasePatch = null
+      const gate = new Promise(function (r) { releasePatch = r })
+      const env = await bootInner({
+        watch: function () { return watchPayload({ pageRev: pageRev }) },
+        patchResponse: function () {
+          patchStarted = true
+          return gate.then(function () { return { status: 200, json: { ok: true, rev: 'rev-w1' } } })
+        },
+      })
+      await env.clock.tick(0)
+      await tick(6)
+      const cb = env.lastMount().opts.callbacks
+      cb.onPatch([{ path: 'root.children[0].text', value: '用户正在改' }])
+      await env.clock.tick(350)   // 写请求发出（被 gate 挂住 → 队列 busy、unsaved>0）
+      await tick(6)
+      ok('W13 用户改动已发出（在飞，队列 busy）', patchStarted)
+      const getsBefore = getReqs(env).length
+      pageRev = 'pv2'             // 此时别处也改了同一页
+      await env.clock.tick(1500)
+      await tick(10)
+      eq(getReqs(env).length, getsBefore, 'W14 队列 busy 时收到变化 → 不立即覆盖（不拉页）')
+      releasePatch()
+      await tick(24)              // 写请求完成 → onState(saved) → 补一次刷新
+      await env.clock.tick(0)
+      await tick(16)
+      eq(getReqs(env).length, getsBefore + 1, 'W15 队列清空后补一次当前页刷新（正好 +1）')
+      env.render()
+      ok('W16 刷新后显示轻量 toast「已同步 AI 的改动」', hasText(env.tree, '已同步 AI 的改动'))
+      env.rt.cleanupAll()
+    }
+
+    // ⑦b 面板外的输入框（比如聊天框）聚焦不阻塞自动刷新
+    {
+      let rev = 'pv1'
+      const env = await bootInner({ watch: function () { return watchPayload({ pageRev: rev }) } })
+      await env.clock.tick(0)
+      await tick(6)
+      env.document.activeElement = { tagName: 'TEXTAREA', parentNode: null, isContentEditable: false }
+      const getsBefore = getReqs(env).length
+      rev = 'pv2'
+      await env.clock.tick(1500)
+      await tick(10)
+      eq(getReqs(env).length, getsBefore + 1, 'W31 焦点在面板外（聊天框）→ 不阻塞自动刷新')
+      env.document.activeElement = null
+      env.rt.cleanupAll()
+    }
+
+    // ⑦c 面板内输入框聚焦 → 先不覆盖；失焦后下一轮补刷新
+    {
+      let rev = 'pv1'
+      const env = await bootInner({ watch: function () { return watchPayload({ pageRev: rev }) } })
+      await env.clock.tick(0)
+      await tick(6)
+      const input = env.document.createElement('input')
+      env.hostEl.appendChild(input)
+      env.document.activeElement = input
+      const getsBefore = getReqs(env).length
+      rev = 'pv2'
+      await env.clock.tick(1500)
+      await tick(10)
+      eq(getReqs(env).length, getsBefore, 'W32 面板内输入框聚焦 → 变化先不覆盖（不拉页）')
+      env.document.activeElement = null
+      await env.clock.tick(1500)
+      await tick(12)
+      eq(getReqs(env).length, getsBefore + 1, 'W33 失焦后下一轮补刷新（正好 +1）')
+      env.rt.cleanupAll()
+    }
+
+    // ⑧ visibilitychange：隐藏停轮询；恢复可见立即补一次并继续
+    {
+      const env = await bootInner({ watch: function () { return watchPayload() } })
+      await env.clock.tick(0)
+      await tick(6)
+      const n1 = env.rec.watch.length
+      env.document.visibilityState = 'hidden'
+      env.fireDoc('visibilitychange')
+      await env.clock.tick(6000)
+      await tick(8)
+      eq(env.rec.watch.length, n1, 'W17 标签页隐藏 → 轮询停掉（6 秒内没有新 watch）')
+      env.document.visibilityState = 'visible'
+      env.fireDoc('visibilitychange')
+      await env.clock.tick(0)
+      await tick(8)
+      eq(env.rec.watch.length, n1 + 1, 'W18 恢复可见 → 立即补拉一次')
+      await env.clock.tick(1500)
+      await tick(8)
+      ok('W19 恢复后继续每 1.5 秒轮询', env.rec.watch.length >= n1 + 2)
+      env.rt.cleanupAll()
+    }
+
+    // ⑨ 卸载不泄漏定时器；切项目时旧定时器不再触发
+    {
+      const env = await bootInner({ watch: function () { return watchPayload() } })
+      await env.clock.tick(0)
+      await tick(6)
+      const n1 = env.rec.watch.length
+      env.rt.cleanupAll()
+      await env.clock.tick(10000)
+      await tick(8)
+      eq(env.rec.watch.length, n1, 'W20 卸载后 10 秒内 watch 次数不再增长（定时器没泄漏）')
+      eq(env.clock.pending(), 0, 'W21 卸载后假时钟里没有遗留定时器')
+      eq(env.docListenerCount(), 0, 'W22 卸载后 visibilitychange 监听也摘干净')
+    }
+    {
+      const env = await bootInner({ watch: function () { return watchPayload() } })
+      await env.clock.tick(0)
+      await tick(6)
+      const sel = env.projSel().el
+      sel.value = 'pj-b'
+      sel.fire('change', { target: sel })
+      await settle(env, 24)
+      const oldBefore = env.rec.watch.filter(function (w) { return w.project === 'pj-a' }).length
+      await env.clock.tick(4500)
+      await tick(8)
+      const oldAfter = env.rec.watch.filter(function (w) { return w.project === 'pj-a' }).length
+      eq(oldAfter, oldBefore, 'W23 切项目后旧项目 pj-a 不再被轮询（旧定时器已清）')
+      ok('W24 新项目 pj-b 开始轮询', env.rec.watch.some(function (w) { return w.project === 'pj-b' }))
+      env.rt.cleanupAll()
+    }
+    {
+      // 轮询失败：静默跳过；连续 3 次降级 5 秒；恢复成功后回到 1.5 秒
+      let failWatch = true
+      const env = await bootInner({
+        watch: function () {
+          return failWatch
+            ? { status: 500, json: { ok: false, error: '宿主炸了' } }
+            : watchPayload()
+        },
+      })
+      await env.clock.tick(0)
+      await tick(6)
+      eq(env.rec.watch.length, 1, 'W25 第一轮失败也静默（没有红条，只发 1 次请求）')
+      await env.clock.tick(1500)
+      await tick(6)
+      await env.clock.tick(1500)
+      await tick(6)
+      eq(env.rec.watch.length, 3, 'W26 连续失败 3 次（前两轮仍是 1.5 秒间隔）')
+      await env.clock.tick(3000)
+      await tick(6)
+      eq(env.rec.watch.length, 3, 'W27 失败 3 次后降级：3 秒时还没到下一轮（要等 5 秒）')
+      await env.clock.tick(2000)
+      await tick(6)
+      eq(env.rec.watch.length, 4, 'W28 降级后第 5 秒才再拉一次')
+      failWatch = false
+      await env.clock.tick(5000)
+      await tick(6)
+      eq(env.rec.watch.length, 5, 'W29 宿主恢复后成功拉一次')
+      await env.clock.tick(1500)
+      await tick(6)
+      eq(env.rec.watch.length, 6, 'W30 成功后回到 1.5 秒一轮')
+      env.rt.cleanupAll()
+    }
+  } catch (e) { ok('用例 ⑱ 不抛错', false, e && e.stack) }
+
+/* ── ⑩ P0 数据丢失：/pages 先更新 rev 时，写盘 baseRev 仍用「视图内容版本」── */
+section('⑩ P0：/pages 先更新 rev 时，写盘 baseRev 仍用「视图内容版本」')
+try {
+  let phase = 0
+  let gateResolve = null
+  let gateOn = false
+  const env = await bootInner({
+    watch: function () { return watchPayload(phase >= 1 ? { pagesRev: "ps-ext" } : {}) },
+    pageGetGate: function (b) {
+      if (!gateOn || !b || b.id !== "p-1") return null
+      return new Promise(function (resolve) { gateResolve = function () { resolve(null) } })
+    },
+  })
+  const cb = env.lastMount().opts.callbacks
+  env.document.activeElement = null   // 面板里没有输入焦点（否则 watch 会等焦点离开）
+  // 先建立 watch 基线（否则第一轮就把新指纹当基线，永远"无变化"）
+  await env.clock.tick(0)
+  await tick(6)
+  const pagesCalls0 = env.rec.requests.filter(function (r) { return r.url.indexOf("/v2/page/get") >= 0 }).length
+  // 模拟「AI 改了稿」：磁盘 rev 变、节点多一个；页面清单先返回新 rev，页面内容被 gate 挂住（还没进视图）
+  gateOn = true
+  phase = 1
+  env.revs["p-1"] = "r-ext"
+  env.pagesByProject["pj-a"][0].rev = "r-ext"
+  env.pagesData["p-1"].root.children.push({ type: "text", id: "ai", text: "AI 加的节点" })
+  await env.clock.tick(1600)
+  await tick(10)
+  const pagesCalls1 = env.rec.requests.filter(function (r) { return r.url.indexOf("/v2/page/get") >= 0 }).length
+  ok("watch 发现 pagesRev 变化 → 先刷新页面清单（rev 已更新）再拉内容（被 gate 挂住）", pagesCalls1 > pagesCalls0, "watch=" + env.rec.watch.length + " get=" + pagesCalls0 + "→" + pagesCalls1)
+  cb.onPatch([{ path: "root.children[0].text", value: "用户改的" }])
+  await env.clock.tick(400)
+  await tick(10)
+  const writeInWindow = env.rec.patches[env.rec.patches.length - 1]
+  ok("关键：清单已把 rev 变成 r-ext，但写盘 baseRev 仍是 r1（视图内容版本，不会被放行覆盖）",
+    writeInWindow && writeInWindow.baseRev === "r1", writeInWindow && writeInWindow.baseRev)
+  // 假宿主的 patch 回包会把 revs 改成 rev-1；这里恢复成"磁盘上 AI 改动后的 rev"
+  env.revs["p-1"] = "r-ext"
+  if (gateResolve) gateResolve()
+  await tick(20)
+  cb.onPatch([{ path: "root.children[0].text", value: "再改一次" }])
+  await env.clock.tick(400)
+  await tick(10)
+  const writeAfter = env.rec.patches[env.rec.patches.length - 1]
+  ok("刷新拿到最新内容后，baseRev 跟到 r-ext", writeAfter && writeAfter.baseRev === "r-ext", "实际=" + (writeAfter && writeAfter.baseRev) + " patches=" + env.rec.patches.length)
+  env.rt.cleanupAll()
+} catch (e) { ok("用例 ⑩ 不抛错", false, e && e.stack) }
+
   console.log('\n' + '─'.repeat(36))
   console.log('  UI 话布 v2 客户端：' + pass + ' 通过 / ' + fail + ' 失败')
   process.exit(fail ? 1 : 0)
 }
 
 main().catch(function (e) {
+
   console.log('\n✗ 测试自身崩了：' + (e && (e.stack || e.message)))
   process.exit(1)
 })

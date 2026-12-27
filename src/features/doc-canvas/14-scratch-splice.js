@@ -229,9 +229,23 @@ async function ccvSpliceTurn(payload) {
 // 两个钩子都挂（重复触发是安全的：编辑区上有 `spliced` 标记，拼过的不会再拼 ✓）：
 //   · agent/turn-stopping —— 语义最准（"这一轮就要关了"），serial 模式会被 await ✓
 //   · agent/status → idle —— 兜底
+//
+// 2026-12-13：DSH 0.3 的 cordis 4.2 **移除了 `ctx.root` 属性**（读它会抛
+//   `cannot get property "root" without inject`）→ 这段注册直接失败、编辑区拼接全哑。
+//   改成 `ctx[Symbol.for('cordis.root')]`，旧写法留作兜底（包 try）。
+function ccvRootCtx2(c) {
+  try {
+    if (c && typeof Symbol === 'function') {
+      var sym = Symbol.for('cordis.root')
+      if (sym && c[sym]) return c[sym]
+    }
+  } catch (_) {}
+  try { if (c && c.root) return c.root } catch (_) {}
+  return c
+}
 try {
-  var evCtx = (ctx && ctx.root) ? ctx.root : ctx
-  var onRoot = !!(ctx && ctx.root && evCtx === ctx.root)
+  var evCtx = ccvRootCtx2(ctx)
+  var onRoot = !!(evCtx && evCtx !== ctx)
   if (evCtx && typeof evCtx.on === 'function') {
     // ★ 主力：官方的**持久事件流**（post-commit），turn/end 是轮末的权威信号。
     //   抄的是官方插件 dsh-workspace-changes 的写法（它干的正是"一轮结束后收尾"）。

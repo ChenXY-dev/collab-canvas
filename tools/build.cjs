@@ -38,7 +38,7 @@ const IMPORT_HEAD = [
 ].join('\n')
 
 const NAME = 'collab-canvas-host'
-const INJECT = ['timer', 'tools', 'fs', 'webServer', 'systemPrompt']
+const INJECT = ['std:timer', 'tools', 'fs', 'webServer', 'systemPrompt']
 
 function readDirJs(dir) {
   if (!fs.existsSync(dir)) return []

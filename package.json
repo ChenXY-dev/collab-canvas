@@ -1,6 +1,6 @@
 {
   "name": "collab-canvas",
-  "version": "0.6.1",
+  "version": "0.7.1",
   "description": "DSH 协作画布插件（话布）：人和 AI 共写的 Markdown 文档面。AI 通过 canvas_* 工具读写，带版本冲突检测、可撤销历史与文件持久化。",
   "type": "module",
   "license": "MIT",
@@ -10,7 +10,8 @@
   },
   "homepage": "https://github.com/ChenXY-dev/collab-canvas#readme",
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "dsh": ">=0.3.0-rc.1"
   },
   "keywords": [
     "deepseek-harness",
@@ -48,14 +49,15 @@
     },
     "client": {
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-session"
       ],
       "platform": "web"
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.0"
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1"
   }
 }

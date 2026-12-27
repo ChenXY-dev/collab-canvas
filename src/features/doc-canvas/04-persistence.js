@@ -133,10 +133,25 @@ ctx.effect(function () { return function () { flushDirty() } }, 'final-flush')
 // 主人 2026-10-14 的现场：AI 追加的附录因会话重启全丢 ✗（根因是 restore 覆盖，
 //   但"更早落盘"能把这个坑填得更死 ✓ 两道一起上 ✓）
 //
-// ⚠️ 挂 **ctx.root**，不是插件自己的 ctx —— 作用域树上插件 ctx 是 agent 作用域的
+// ⚠️ 挂**根上下文**，不是插件自己的 ctx —— 作用域树上插件 ctx 是 agent 作用域的
 //    **兄弟分支** ✗ 事件只往上冒到祖先 ✓（2026-10-11 在拼接那边踩过这个坑 ✓）
+//
+// 2026-12-13：DSH 0.3 起底层 cordis 升到 4.2，**`ctx.root` 这个属性没有了** ——
+//   直接读会抛 `cannot get property "root" without inject`（代理层拦的），
+//   表现就是这一整段注册失败。新写法是 `ctx[Symbol.for('cordis.root')]`。
+//   这里两种都试，且都包在 try 里（旧版读 ctx.root 不会抛，新版抛了就走符号）。
+function ccvRootCtx(c) {
+  try {
+    if (c && typeof Symbol === 'function') {
+      var sym = Symbol.for('cordis.root')
+      if (sym && c[sym]) return c[sym]
+    }
+  } catch (_) {}
+  try { if (c && c.root) return c.root } catch (_) {}
+  return c
+}
 try {
-  var flushEvCtx = (ctx && ctx.root) ? ctx.root : ctx
+  var flushEvCtx = ccvRootCtx(ctx)
   if (flushEvCtx && typeof flushEvCtx.on === 'function') {
     flushEvCtx.on('agent/turn-stopping', function () { try { flushDirty() } catch (_) {} })
     flushEvCtx.on('session/event', function (session, event) {

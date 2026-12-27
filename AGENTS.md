@@ -40,12 +40,16 @@ node tools/release-request.cjs <你的会话名> -m "<这次做了什么>" --tes
 ## 发版纪律
 
 1. **部署点只有一个**（DSH profile 里的 `collab-canvas` 副本）→ 只有总监发版；开发会话永不 deploy / 打 tag / 重启宿主
-2. **不许 `git add -A`**：工作区里可能同时有别的会话、别的项目的改动
-3. **构建产物入库**：`dist/host.js`、`lib/client.js` 是插件运行必需（从 GitHub 安装时没有构建步骤）
-4. **同一文件被两个会话改** → 总监合并前先跑全量测试；红的打回，不猜意图
-5. **测试基线**：`node tools/test-all.cjs` 必须全绿；任何一份红都算发版失败
-6. **发版一律 squash**（2026-12-01 定）：`tools/release.cjs` 把本批次收成一个发版提交
-   - baseline 取 **origin/main 优先**（已推送的历史绝不重写），否则退回上次发版 tag
+2. **重启宿主的时机**（2026-12-05 主人要求）：必须在**总监那一轮回复说完之后**才动手
+   - `release.cjs --restart` 默认延迟 **180 秒**（`--restart-delay <秒>` 可改）→ 不会打断回复
+   - 想立刻生效：`node tools/restart-host.cjs`（延迟 0，手动用）
+   - 进度看 `%TEMP%\ccv-restart-web.log`；就绪判据是 `/api/canvas/ui/ping` 或 `/api/canvas/ui/v2/ping` 返回 200
+3. **不许 `git add -A`**：工作区里可能同时有别的会话、别的项目的改动
+4. **构建产物入库**：`dist/host.js`、`lib/client.js` 是插件运行必需（从 GitHub 安装时没有构建步骤）
+5. **同一文件被两个会话改** → 总监合并前先跑全量测试；红的打回，不猜意图
+6. **测试基线**：`node tools/test-all.cjs` 必须全绿；任何一份红都算发版失败
+7. **发版一律 squash**（2026-12-01 定）：`tools/release.cjs` 把本批次收成一个发版提交
+   - baseline 取「上次发版 tag 与 origin/main 中**更新**的那个」（已推送历史绝不重写）
    - 原始提交范围记进 `.release/LOG.md`；`--no-squash` 可临时关掉
    - 发版前先跑 `node tools/release.cjs --check`（只读：打印 squash 预览）
    - `--squash-only` 会**真的改写历史**，只建议在临时克隆里演练

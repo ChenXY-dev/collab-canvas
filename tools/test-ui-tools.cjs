@@ -4,12 +4,15 @@
 //
 // 背景：UI 话布原来只有 HTTP 路由（给浏览器面板用），没有任何 ctx.tools 注册 →
 //   别的会话里的 AI 看不到它。src/features/ui-canvas/50-tools.js 把 40-store 里
-//   现成的校验/读写/导出函数包装成 10 个模型可见工具（ui_ 前缀）。
+//   现成的校验/读写/导出函数包装成 16 个模型可见工具（ui_ 前缀）：
+//   10 个基础工具（项目/页面/节点/导出）+ 5 个项目/页面管理工具
+//   （ui_project_rename / ui_project_delete / ui_page_rename / ui_page_delete / ui_page_duplicate）
+//   + 1 个 ui_help 能力自查（字段/动作/状态/错误码，从宿主真实白名单生成）。
 //
 // 被测：src/features/ui-canvas/50-tools.js + 99-boot.js 里的一行装配
 //
 // 覆盖：
-//   A 注册：正好 10 个 ui_* 工具，与文档侧 canvas_* 不重名；每个 ≤4 参数、中文描述、JSON 字符串输出
+//   A 注册：正好 16 个 ui_* 工具，与文档侧 canvas_* 不重名；每个 ≤4 参数、中文描述、JSON 字符串输出
 //   B 项目：ui_project_create 默认/自定义尺寸平台 → ui_projects 可见；重名/非法名/越界尺寸/坏平台 → 明确错误
 //   C 页面：ui_page_create → ui_pages / ui_page_read 能读到；order 追加；重名 409 文案
 //   D 整页写：ui_page_write 写一页多控件 → 读回一致、version=2、rev 与磁盘一致、.backup 有一份
@@ -18,8 +21,14 @@
 //             未知字段 / 超深 / 重复 id → 错误且不落盘
 //   G 改/删：ui_node_update / ui_node_remove 按路径生效；删 root / 越界路径被拒
 //   H 导出：ui_export json → 文件存在且是合法 JSON；html → 文件存在且含页面名
-//   I 错误契约：所有失败都是 {ok:false,error:{code,message}}，execute 从不抛异常
+//   I 项目/页面管理：改名（目录与 project.json 同步）/ 删除（回收站）/ 复制（深拷贝、紧插原页后）
+//   K 错误契约：所有失败都是 {ok:false,error:{code,message}}，execute 从不抛异常
 //   J 落盘纪律：.backup 只留 5 份、无 .tmp-* 半截文件、源码 CRLF、99-boot 调 initUiTools
+//   M json 参数兼容（2026-12-05）：字符串 spec / patch / nodes 与对象等价；
+//             非法字符串 → E_BAD_ARGS 且信息点明「不是合法 JSON」、不落盘
+//   Q ui_help（2026-12-10）：topic 五档、all 含五段标题、fields 表与真实白名单集合相等
+//             （控件类型/字段逐个比对，防手抄漂移）、别名标注、动作关键字、16 个描述都指向
+//             ui_help、输出 ≤ 4096 字符、docs/UI-CHEATSHEET.md 与 ui_help(all) 同内容
 'use strict'
 
 const fs = require('fs')
@@ -73,8 +82,9 @@ function walkFiles(dir, out) {
   return out
 }
 
-// 10 个工具的名单（顺序无关；实现必须正好注册这些）
+// 16 个工具的名单（顺序无关；实现必须正好注册这些）
 const TOOL_NAMES = [
+  'ui_help',
   'ui_node_remove',
   'ui_node_update',
   'ui_nodes_add',
@@ -85,6 +95,11 @@ const TOOL_NAMES = [
   'ui_pages',
   'ui_project_create',
   'ui_projects',
+  'ui_project_rename',
+  'ui_project_delete',
+  'ui_page_rename',
+  'ui_page_delete',
+  'ui_page_duplicate',
 ]
 
 // 与 tools/test-ui-v2-store.cjs 同一办法：把真实宿主源码拼成一个闭包，new Function 执行。
@@ -128,7 +143,12 @@ function loadUiFeature(docsPath, projectsPath) {
 ; return {
   initUiTools: typeof initUiTools === 'function' ? initUiTools : null,
   uiStoreValidatePage: typeof uiStoreValidatePage === 'function' ? uiStoreValidatePage : null,
-  uiSaveRev: typeof uiSaveRev === 'function' ? uiSaveRev : null
+  uiSaveRev: typeof uiSaveRev === 'function' ? uiSaveRev : null,
+  UI_STORE_TYPES: typeof UI_STORE_TYPES === 'object' ? UI_STORE_TYPES : null,
+  UI_STORE_UNIVERSAL: typeof UI_STORE_UNIVERSAL === 'object' ? UI_STORE_UNIVERSAL : null,
+  UI_STORE_FIELDS_BY_TYPE: typeof UI_STORE_FIELDS_BY_TYPE === 'object' ? UI_STORE_FIELDS_BY_TYPE : null,
+  UI_STORE_FIELD_KIND: typeof UI_STORE_FIELD_KIND === 'object' ? UI_STORE_FIELD_KIND : null,
+  uiToolHelpMarkdown: typeof uiToolHelpMarkdown === 'function' ? uiToolHelpMarkdown : null
 }
 `
   const api = new Function('ctx', 'k', 'nodefs', 'path', 'console', 'process', 'defineTool', src)(
@@ -187,10 +207,18 @@ async function main() {
     return v
   }
   const readPageDisk = function (project, id) { return json(readText(pageFile(project, id))) }
+  // DSH 工具层把 args 深冻结（见 50-tools.js 里 uiToolClone 的注释）；这里用真冻结入参复现。
+  const deepFreeze = function (v) {
+    if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+      Object.freeze(v)
+      Object.keys(v).forEach(function (k) { deepFreeze(v[k]) })
+    }
+    return v
+  }
 
   // ── A 注册 ─────────────────────────────────────────────────────────
-  section('A 注册：正好 10 个 ui_* 工具，与文档侧 canvas_* 不重名')
-  eq(tools.size, 10, '注册了 10 个工具')
+  section('A 注册：正好 16 个 ui_* 工具，与文档侧 canvas_* 不重名')
+  eq(tools.size, 16, '注册了 16 个工具')
   eqJson(Array.from(tools.keys()).sort(), TOOL_NAMES.slice().sort(), '工具名单与任务书一致')
   const docSrc = readText(path.join(ROOT, 'src/features/doc-canvas/07-tools.js')) || ''
   const docNames = []
@@ -204,7 +232,11 @@ async function main() {
     const def = tools.get(n)
     ok(/[\u4e00-\u9fa5]/.test(def.description || ''), n + ' 的描述是中文')
     ok((def.description || '').indexOf('UI 话布') >= 0, n + ' 描述点明是 UI 话布（不是文档）')
-    ok(Object.keys(def.parameters || {}).length <= 4, n + ' 参数不超过 4 个')
+    const maxParams = (n === 'ui_page_write' || n === 'ui_nodes_add') ? 5 : 4
+    ok(Object.keys(def.parameters || {}).length <= maxParams,
+      n + ' 参数不超过 ' + maxParams + ' 个'
+        + (n === 'ui_page_write' ? '（v6 多了 force）' : '')
+        + (n === 'ui_nodes_add' ? '（v7 多了 from）' : ''))
     ok(def.output && def.output.schema && def.output.schema.type === 'string', n + ' output.schema.type = string')
     ok(typeof def.output.render === 'function', n + ' 有 render')
     ok(typeof def.execute === 'function', n + ' 有 execute')
@@ -217,6 +249,14 @@ async function main() {
       ok(typeof spec.description === 'string' && spec.description.length > 0, n + '.' + p + ' 有描述')
     })
   })
+  // v6（docs/UI-V2-FIELDS-V6.md §3）：ui_page_write 多了 force 参数（写盘安全）
+  {
+    const pw = tools.get('ui_page_write')
+    const pwParams = Object.keys((pw && pw.parameters) || {})
+    ok(pwParams.length === 5 && pwParams.indexOf('force') >= 0, 'ui_page_write 有 5 个参数（含 force）')
+    ok(!!pw && !!pw.parameters.force && pw.parameters.force.type === 'boolean', 'ui_page_write.force 是布尔参数')
+    ok(/E_SHRINK|force/.test(pw.description || ''), 'ui_page_write 的描述说明 force / E_SHRINK 保护')
+  }
 
   // ── B 项目 ─────────────────────────────────────────────────────────
   section('B 项目：建项目（默认/自定义）→ 列表可见；重名/非法值明确报错')
@@ -416,8 +456,9 @@ async function main() {
     root: { type: 'col', id: 'root', gap: 8, children: [{ type: 'card', id: 'c1', pad: 12, children: [] }] },
   }
   const c3read = await call('ui_page_read', { project: '工具项目', page: page3Id })
+  // v6：旧页是默认骨架（3 个节点），这里只写 2 个节点 → 属于"故意变少"，显式 force 放行
   const cardWrite = await call('ui_page_write', {
-    project: '工具项目', page: page3Id, spec: cardSpec, baseVersion: c3read.rev,
+    project: '工具项目', page: page3Id, spec: cardSpec, baseVersion: c3read.rev, force: true,
   })
   eq(cardWrite && cardWrite.ok, true, '写入一个空 card 容器 → ok')
   const textBeforeAdd = readText(pageFile('工具项目', page3Id))
@@ -561,8 +602,187 @@ async function main() {
   eq((await callErr('ui_export', { project: '不存在的项目' })).error.code, 'E_NOT_FOUND',
     '导出不存在的项目 → E_NOT_FOUND')
 
-  // ── I 错误契约 ─────────────────────────────────────────────────────
-  section('I 错误契约：所有失败都是 {ok:false,error:{code,message}}，不抛异常')
+  // ── I 项目/页面管理：改名 / 删除 / 复制 ─────────────────────────────
+  //   2026-12-05：补上 ui_project_rename / ui_project_delete / ui_page_rename /
+  //   ui_page_delete / ui_page_duplicate。数据层直接复用 40-store 里被路由与工具
+  //   共用的 uiStore* 函数（/project/rename、/page/duplicate … 是同一份实现）。
+  section('I 项目/页面管理：改名 / 删除（回收站）/ 复制（深拷贝、紧插原页后）')
+  const projectDir = function (name) { return path.join(projectsRoot, name) }
+  const projectJson = function (name) { return json(readText(projectFile(name))) }
+  const projectNamesInList = async function () {
+    const r = await call('ui_projects', {})
+    return ((r && r.projects) || []).map(function (p) { return p.name })
+  }
+
+  // ① 项目改名：目录名与 project.json 同步
+  eq((await call('ui_project_create', { name: '改名甲', size: [420, 860], platform: 'ios' })).ok, true,
+    '准备：建「改名甲」')
+  const renamePage = await call('ui_page_create', { project: '改名甲', name: '改名前页' })
+  ok(renamePage && renamePage.ok, '准备：改名甲里建一页')
+  const renamePageId = renamePage.page.id
+  const renamePageText = readText(pageFile('改名甲', renamePageId))
+  const oldProjectMeta = projectJson('改名甲')
+  const projRen = await call('ui_project_rename', { project: '改名甲', name: '改名乙' })
+  eq(projRen && projRen.ok, true, 'ui_project_rename → ok')
+  eq(projRen.project, '改名乙', '返回新项目名')
+  eq(projRen.projectMeta && projRen.projectMeta.name, '改名乙', 'projectMeta.name = 新名')
+  eq(projRen.projectMeta && projRen.projectMeta.id, oldProjectMeta.id, '项目 id 不变（改名不是新建）')
+  ok(!exists(projectDir('改名甲')), '旧目录「改名甲」已消失')
+  ok(exists(projectDir('改名乙')), '新目录「改名乙」已存在')
+  const renPj = projectJson('改名乙')
+  eq(renPj && renPj.name, '改名乙', 'project.json.name 与新目录名同步')
+  eq(renPj && renPj.id, oldProjectMeta.id, 'project.json.id 不变')
+  eq(JSON.stringify(renPj && renPj.order), JSON.stringify([renamePageId]), 'order 原样保留')
+  eq(readText(pageFile('改名乙', renamePageId)), renamePageText, '页面文件随目录整体搬家、逐字节不变')
+  const namesAfterProjRen = await projectNamesInList()
+  ok(namesAfterProjRen.indexOf('改名乙') >= 0, 'ui_projects 列表里出现新名')
+  ok(namesAfterProjRen.indexOf('改名甲') < 0, 'ui_projects 列表里不再有旧名')
+  const pagesAfterProjRen = await call('ui_pages', { project: '改名乙' })
+  eq((pagesAfterProjRen.pages || []).length, 1, '改名后 ui_pages 仍能列出页面')
+  eq((await call('ui_page_read', { project: '改名乙', page: renamePageId })).name, '改名前页',
+    '改名后 ui_page_read 仍能读页')
+  // 重名 → E_EXISTS，且两边都不动
+  eq((await call('ui_project_create', { name: '改名丙' })).ok, true, '准备：建「改名丙」（重名靶子）')
+  const targetTextBefore = readText(projectFile('改名丙'))
+  const sourceTextBefore = readText(projectFile('改名乙'))
+  const projDup = await callErr('ui_project_rename', { project: '改名乙', name: '改名丙' })
+  eq(projDup.error.code, 'E_EXISTS', '项目改名撞已存在名 → E_EXISTS（409 语义）')
+  ok(/已存在/.test(projDup.error.message), '重名 message 说明已存在')
+  ok(exists(projectDir('改名乙')) && exists(projectDir('改名丙')), '重名失败后两个目录都还在')
+  eq(readText(projectFile('改名乙')), sourceTextBefore, '重名失败后源项目 project.json 逐字节未动')
+  eq(readText(projectFile('改名丙')), targetTextBefore, '重名失败后目标项目 project.json 逐字节未动')
+  // 不存在 → E_NOT_FOUND；非法名 → E_BAD_ARGS
+  eq((await callErr('ui_project_rename', { project: '从没有这个项目', name: 'x' })).error.code,
+    'E_NOT_FOUND', '改名不存在的项目 → E_NOT_FOUND')
+  for (const badName of ['', '   ', '..', '../evil', 'a/b', 'a\\b', '.hidden', 'x'.repeat(61), 'CON', 'a:b', 'trail.']) {
+    eq((await callErr('ui_project_rename', { project: '改名乙', name: badName })).error.code,
+      'E_BAD_ARGS', '非法项目新名 ' + JSON.stringify(badName) + ' → E_BAD_ARGS')
+  }
+  ok(!exists(path.join(base, 'evil')) && exists(projectDir('改名乙')), '非法名没有越过 ui-projects、源项目仍在')
+
+  // ② 项目删除：整目录移入 .trash
+  eq((await call('ui_project_create', { name: '删项目甲' })).ok, true, '准备：建「删项目甲」')
+  const delPage = await call('ui_page_create', { project: '删项目甲', name: '要删的页' })
+  ok(delPage && delPage.ok, '准备：删项目甲里建一页')
+  const projDel = await call('ui_project_delete', { project: '删项目甲' })
+  eq(projDel && projDel.ok, true, 'ui_project_delete → ok')
+  eq(projDel.project, '删项目甲', '返回被删项目名')
+  ok(/^ui-projects\/\.trash\/删项目甲\.\d{8}-\d{6}(-\d+)?$/.test(projDel.trashedTo || ''),
+    'trashedTo = ui-projects/.trash/<项目名>.<YYYYMMDD-HHmmss>（实际 ' + projDel.trashedTo + '）')
+  const trashFull = path.join(base, String(projDel.trashedTo || '').split('/').join(path.sep))
+  ok(exists(trashFull), '回收站目录真的存在')
+  eq(readText(path.join(trashFull, 'project.json')).indexOf('删项目甲') >= 0, true,
+    '回收站里的 project.json 还是原项目内容')
+  ok(!exists(projectDir('删项目甲')), '原项目目录已消失（不是硬删：整目录搬走）')
+  const namesAfterProjDel = await projectNamesInList()
+  ok(namesAfterProjDel.indexOf('删项目甲') < 0, 'ui_projects 列表里不再有已删项目')
+  eq((await callErr('ui_project_delete', { project: '删项目甲' })).error.code, 'E_NOT_FOUND',
+    '再删同一项目 → E_NOT_FOUND')
+  eq((await callErr('ui_project_delete', {})).error.code, 'E_BAD_ARGS', '缺 project → E_BAD_ARGS')
+
+  // ③ 页面改名
+  eq((await call('ui_project_create', { name: '页面管理' })).ok, true, '准备：建「页面管理」')
+  const pa = await call('ui_page_create', { project: '页面管理', name: '首页' })
+  const pb = await call('ui_page_create', { project: '页面管理', name: '设置页' })
+  const pc = await call('ui_page_create', { project: '页面管理', name: '末页' })
+  ok(pa.ok && pb.ok && pc.ok, '准备：页面管理里建三页')
+  const orderBeforePageRen = projectJson('页面管理').order.slice()
+  const pageRen = await call('ui_page_rename', { project: '页面管理', page: '首页', name: '首页-改' })
+  eq(pageRen && pageRen.ok, true, 'ui_page_rename（page 传名字）→ ok')
+  eq(pageRen.id, pa.page.id, '返回页面 id')
+  eq(pageRen.name, '首页-改', '返回新页面名')
+  eq(JSON.stringify(projectJson('页面管理').order), JSON.stringify(orderBeforePageRen),
+    '页面改名不动 order')
+  eq(readPageDisk('页面管理', pa.page.id).name, '首页-改', '磁盘页面 name 已改')
+  eq((await call('ui_page_read', { project: '页面管理', page: '首页-改' })).id, pa.page.id,
+    '改名后能按新名字读页')
+  const pageDup = await callErr('ui_page_rename', { project: '页面管理', page: '首页-改', name: '设置页' })
+  eq(pageDup.error.code, 'E_EXISTS', '页面改名撞已有页名 → E_EXISTS')
+  eq((await callErr('ui_page_rename', { project: '页面管理', page: '没有这页', name: 'x' })).error.code,
+    'E_NOT_FOUND', '页面改名：页面不存在 → E_NOT_FOUND')
+  eq((await callErr('ui_page_rename', { project: '页面管理', page: pa.page.id, name: '' })).error.code,
+    'E_BAD_ARGS', '页面改名：空名 → E_BAD_ARGS')
+
+  // ④ 页面删除
+  const orderBeforePageDel = projectJson('页面管理').order.slice()
+  const delPageRes = await call('ui_page_delete', { project: '页面管理', page: '设置页' })
+  eq(delPageRes && delPageRes.ok, true, 'ui_page_delete（page 传名字）→ ok')
+  eq(delPageRes.id, pb.page.id, '返回被删页面 id')
+  eq(delPageRes.name, '设置页', '返回被删页面名')
+  ok(!exists(pageFile('页面管理', pb.page.id)), '页面文件已删除')
+  ok(projectJson('页面管理').order.indexOf(pb.page.id) < 0, 'order 里已移除该页')
+  ok(orderBeforePageDel.indexOf(pb.page.id) >= 0, '（前置）删除前 order 里本来有这页')
+  const pagesAfterPageDel = await call('ui_pages', { project: '页面管理' })
+  ok((pagesAfterPageDel.pages || []).every(function (p) { return p.id !== pb.page.id }), 'ui_pages 里不再有该页')
+  ok(bakFilesFor('页面管理', pb.page.id).length >= 1, '删除前留了一份 .backup 备份')
+  eq((await callErr('ui_page_delete', { project: '页面管理', page: '设置页' })).error.code,
+    'E_NOT_FOUND', '再删同一页 → E_NOT_FOUND')
+
+  // ⑤ 页面复制：新 id、深拷贝、紧插原页后、默认名递增
+  const dupOriginalDisk = readText(pageFile('页面管理', pa.page.id))
+  const orderBeforeDup = projectJson('页面管理').order.slice()
+  const dup1 = await call('ui_page_duplicate', { project: '页面管理', page: '首页-改' })
+  eq(dup1 && dup1.ok, true, 'ui_page_duplicate → ok')
+  ok(/^p-[0-9a-z]{8}$/.test(dup1.id || ''), '副本 id 形如 p- + 8 位 base36')
+  ok([pa.page.id, pb.page.id, pc.page.id].indexOf(dup1.id) < 0, '副本 id 与现有页面都不同')
+  eq(dup1.name, '首页-改 副本', '默认名 = <原名> 副本')
+  const orderAfterDup = projectJson('页面管理').order
+  const dupIndex = orderAfterDup.indexOf(dup1.id)
+  eq(orderAfterDup[dupIndex - 1], pa.page.id, '副本紧插在原页后面（前一格是原页）')
+  eq(dupIndex, orderBeforeDup.indexOf(pa.page.id) + 1, 'orderIndex 与磁盘 order 一致')
+  eq(dup1.orderIndex, dupIndex, '返回的 orderIndex 正确')
+  const dup1Disk = readPageDisk('页面管理', dup1.id)
+  eq(dup1Disk && dup1Disk.name, '首页-改 副本', '副本文件 name 正确')
+  eq(JSON.stringify(dup1Disk && dup1Disk.root), JSON.stringify(readPageDisk('页面管理', pa.page.id).root),
+    '副本 root 与原件一致（深拷贝）')
+  // 深拷贝：改副本不影响原页（逐字节）
+  const updDup = await call('ui_node_update', {
+    project: '页面管理', page: dup1.id, path: 'root.children[0]', patch: { text: '副本自己改的' },
+  })
+  eq(updDup && updDup.ok, true, '改副本节点 → ok')
+  eq(readText(pageFile('页面管理', pa.page.id)), dupOriginalDisk, '改副本后原页文件逐字节不变（深拷贝，非共享引用）')
+  eq(readPageDisk('页面管理', dup1.id).root.children[0].text, '副本自己改的', '副本自己的文件已变')
+  // 第二次复制：默认名加 2
+  const dup2 = await call('ui_page_duplicate', { project: '页面管理', page: pa.page.id })
+  eq(dup2 && dup2.ok, true, '再复制一次原页 → ok')
+  eq(dup2.name, '首页-改 副本 2', '重名时默认名加 2')
+  eq(projectJson('页面管理').order[projectJson('页面管理').order.indexOf(pa.page.id) + 1], dup2.id,
+    '第二次复制仍紧插在原页后面')
+  // 自定义名 / 撞名 / 非法名
+  const dup3 = await call('ui_page_duplicate', { project: '页面管理', page: pc.page.id, name: '末页-自定义副本' })
+  eq(dup3 && dup3.ok, true, '带自定义 name 复制 → ok')
+  eq(dup3.name, '末页-自定义副本', '自定义副本名生效')
+  eq((await callErr('ui_page_duplicate', { project: '页面管理', page: pc.page.id, name: '首页-改' })).error.code,
+    'E_EXISTS', '副本名撞已有页名 → E_EXISTS')
+  eq((await callErr('ui_page_duplicate', { project: '页面管理', page: pc.page.id, name: '' })).error.code,
+    'E_BAD_ARGS', '副本空名 → E_BAD_ARGS')
+  eq((await callErr('ui_page_duplicate', { project: '页面管理', page: '没有这页' })).error.code,
+    'E_NOT_FOUND', '复制不存在的页 → E_NOT_FOUND')
+
+  // ⑥ 冻结入参：新工具都走一遍 deepFreeze（DSH 工具层真实行为）
+  const fzManage = '冻结管理'
+  eq((await call('ui_project_create', { name: fzManage })).ok, true, '冻结用例：建项目')
+  const fzP1 = await call('ui_page_create', { project: fzManage, name: '冻页一' })
+  const fzP2 = await call('ui_page_create', { project: fzManage, name: '冻页二' })
+  ok(fzP1.ok && fzP2.ok, '冻结用例：建两页')
+  const fzRenPageArgs = deepFreeze({ project: fzManage, page: '冻页一', name: '冻页改' })
+  eq((await call('ui_page_rename', fzRenPageArgs)).ok, true, 'ui_page_rename 用冻结入参 → ok')
+  eq(Object.isFrozen(fzRenPageArgs) && fzRenPageArgs.name === '冻页改', true, 'ui_page_rename 不改调用方入参')
+  const fzDupArgs = deepFreeze({ project: fzManage, page: '冻页改' })
+  const fzDup = await call('ui_page_duplicate', fzDupArgs)
+  eq(fzDup.ok, true, 'ui_page_duplicate 用冻结入参 → ok')
+  eq(Object.isFrozen(fzDupArgs) && fzDupArgs.page === '冻页改', true, 'ui_page_duplicate 不改调用方入参')
+  eq((await call('ui_page_delete', deepFreeze({ project: fzManage, page: '冻页二' }))).ok, true,
+    'ui_page_delete 用冻结入参 → ok')
+  const fzProjArgs = deepFreeze({ project: fzManage, name: '冻结管理改' })
+  eq((await call('ui_project_rename', fzProjArgs)).ok, true, 'ui_project_rename 用冻结入参 → ok')
+  eq(Object.isFrozen(fzProjArgs) && fzProjArgs.project === fzManage, true, 'ui_project_rename 不改调用方入参')
+  const fzDelArgs = deepFreeze({ project: '冻结管理改' })
+  eq((await call('ui_project_delete', fzDelArgs)).ok, true, 'ui_project_delete 用冻结入参 → ok')
+  eq(Object.isFrozen(fzDelArgs) && fzDelArgs.project === '冻结管理改', true, 'ui_project_delete 不改调用方入参')
+
+  // ── K 错误契约 ─────────────────────────────────────────────────────
+  section('K 错误契约：所有失败都是 {ok:false,error:{code,message}}，不抛异常')
   const errorCases = [
     ['ui_project_create', {}],
     ['ui_page_create', { project: '工具项目', size: [1, 2] }],
@@ -573,6 +793,11 @@ async function main() {
     ['ui_node_update', { project: '工具项目', page: page3Id, path: 'root', patch: null }],
     ['ui_node_remove', { project: '工具项目', page: page3Id, path: 123 }],
     ['ui_export', { project: '工具项目', format: 'svg' }],
+    ['ui_project_rename', { project: '工具项目', name: '' }],
+    ['ui_project_delete', {}],
+    ['ui_page_rename', { project: '工具项目', page: '没有这页', name: 'x' }],
+    ['ui_page_delete', { project: '工具项目', page: '没有这页' }],
+    ['ui_page_duplicate', { project: '工具项目', page: '没有这页' }],
   ]
   for (const c of errorCases) {
     const v = await callErr(c[0], c[1])
@@ -626,13 +851,6 @@ async function main() {
   //   "Cannot add property id, object is not extensible"（ui_nodes_add / ui_page_write 全灭）。
   //   这里必须用**真冻结**的入参复现，普通对象测不出来。
   section('H 冻结入参：ui_nodes_add / ui_page_write 不能因为补 id 而崩')
-  const deepFreeze = function (v) {
-    if (v && typeof v === 'object' && !Object.isFrozen(v)) {
-      Object.freeze(v)
-      Object.keys(v).forEach(function (k) { deepFreeze(v[k]) })
-    }
-    return v
-  }
   const fzProj = '冻结项目'
   let fzRes = await call('ui_project_create', { name: fzProj, size: [400, 900] })
   ok(fzRes.ok === true, '冻结用例：建项目成功')
@@ -675,8 +893,9 @@ async function main() {
       ],
     },
   })
+  // v6：加过 2 个节点后是 5 个，这份 frozen spec 只有 4 个 → 显式 force（不是缩水事故）
   const wRes = await call('ui_page_write',
-    deepFreeze({ project: fzProj, page: '冻结页', spec: specFrozen, baseVersion: readRes.rev }))
+    deepFreeze({ project: fzProj, page: '冻结页', spec: specFrozen, baseVersion: readRes.rev, force: true }))
   eq(wRes.ok, true, 'ui_page_write 用冻结入参也能成功（历史 bug：E_IO not extensible）')
   ok(Object.isFrozen(specFrozen.root.children[1]), 'ui_page_write 不改调用方传进来的 spec（仍是冻结）')
 
@@ -698,6 +917,389 @@ async function main() {
   eq(uRes.ok, true, 'ui_node_update 用冻结入参也能成功')
   const afterUpd = await call('ui_page_read', { project: fzProj, page: '冻结页' })
   eq(afterUpd.spec && afterUpd.spec.root.children[0].text, '新标题', 'update 之后回读是新标题')
+
+  // ── M json 参数兼容（2026-12-05 主人实测 bug）───────────────────────
+  //   DSH 工具参数 type:'json' 允许模型把 JSON 当**字符串**传：
+  //   ui_page_write 收到字符串 spec 时曾误报 E_BAD_ARGS（真对象才通过）。
+  //   这里锁死：合法 JSON 字符串 = 等价对象；非法字符串 = 明确说「不是合法 JSON」。
+  section('M json 参数兼容：字符串 spec / patch / nodes 与对象等价')
+  const jProj = 'JSON参数'
+  eq((await call('ui_project_create', { name: jProj, size: [400, 900] })).ok, true, 'JSON 用例：建项目')
+  const jPage = await call('ui_page_create', { project: jProj, name: '字符串页' })
+  ok(jPage && jPage.ok, 'JSON 用例：建页')
+  const jPageId = jPage.page.id
+
+  const specCompact = {
+    name: '字符串页',
+    size: [400, 900],
+    root: {
+      type: 'col', id: 'root', pad: 16, gap: 8,
+      children: [
+        { type: 'text', id: 't1', text: '字符串 spec', role: 'h1' },
+        { type: 'card', id: 'c1', children: [{ type: 'button', id: 'b1', text: '确定', variant: 'primary' }] },
+      ],
+    },
+  }
+  const jr0 = await call('ui_page_read', { project: jProj, page: jPageId })
+  const strWrite = await call('ui_page_write', {
+    project: jProj, page: jPageId, spec: JSON.stringify(specCompact), baseVersion: jr0.rev,
+  })
+  eq(strWrite && strWrite.ok, true, '① ui_page_write 传 JSON 字符串 spec → ok（曾误报 E_BAD_ARGS）')
+  const strDisk = readPageDisk(jProj, jPageId)
+  eqJson(strDisk && strDisk.root, specCompact.root, '① 字符串 spec 落盘内容与对象一致')
+  ok(strWrite.rev && /^\d+-[0-9a-f]{8}$/.test(strWrite.rev), '① 字符串 spec 返回合法 rev')
+  const objWrite = await call('ui_page_write', {
+    project: jProj, page: jPageId, spec: specCompact, baseVersion: strWrite.rev,
+  })
+  eq(objWrite && objWrite.ok, true, '① 对照：同一 spec 传对象 → ok')
+  eqJson(readPageDisk(jProj, jPageId).root, strDisk.root, '① 字符串 spec 与对象 spec 落盘逐字段一致')
+
+  const beforeBadJson = readText(pageFile(jProj, jPageId))
+  const badJson = await callErr('ui_page_write', {
+    project: jProj, page: jPageId, spec: '{"root": {oops}', baseVersion: objWrite.rev,
+  })
+  eq(badJson.error.code, 'E_BAD_ARGS', '② ui_page_write 非法字符串 spec → E_BAD_ARGS')
+  ok(/JSON/.test(badJson.error.message), '② 错误信息点明不是合法 JSON（' + badJson.error.message + '）')
+  ok(/字符串/.test(badJson.error.message), '② 错误信息说明收到的是字符串')
+  eq(readText(pageFile(jProj, jPageId)), beforeBadJson, '② 非法字符串 spec 没落盘')
+
+  const updTarget = 'root.children[0]'
+  const strPatch = await call('ui_node_update', {
+    project: jProj, page: jPageId, path: updTarget,
+    patch: JSON.stringify({ text: '字符串 patch', role: 'h2' }),
+  })
+  eq(strPatch && strPatch.ok, true, '③ ui_node_update 传 JSON 字符串 patch → ok')
+  eqJson(strPatch.changed, ['text', 'role'], '③ 字符串 patch 字段都生效')
+  eq(readPageDisk(jProj, jPageId).root.children[0].text, '字符串 patch', '③ 字符串 patch 已落盘')
+  const beforeBadPatch = readText(pageFile(jProj, jPageId))
+  const badPatch = await callErr('ui_node_update', {
+    project: jProj, page: jPageId, path: updTarget, patch: '{text: 坏}',
+  })
+  eq(badPatch.error.code, 'E_BAD_ARGS', '③ 非法字符串 patch → E_BAD_ARGS')
+  ok(/JSON/.test(badPatch.error.message), '③ 非法 patch 错误信息点明 JSON')
+  eq(readText(pageFile(jProj, jPageId)), beforeBadPatch, '③ 非法 patch 没落盘')
+
+  const strNodes = await call('ui_nodes_add', {
+    project: jProj, page: jPageId, parent: 'root.children[1]',
+    nodes: JSON.stringify([{ type: 'text', text: '字符串 nodes' }]),
+  })
+  eq(strNodes && strNodes.ok, true, '④ ui_nodes_add 传 JSON 字符串 nodes → ok（回归）')
+  eq(strNodes.added, 1, '④ 字符串 nodes 加了 1 个节点')
+  const jDisk2 = readPageDisk(jProj, jPageId)
+  eq(jDisk2.root.children[1].children.length, 2, '④ 字符串 nodes 已落盘')
+  eq(jDisk2.root.children[1].children[1].text, '字符串 nodes', '④ 字符串 nodes 内容正确')
+  eq((await callErr('ui_nodes_add', {
+    project: jProj, page: jPageId, parent: 'root.children[1]', nodes: '{nodes: 坏}',
+  })).error.code, 'E_BAD_ARGS', '④ 非法字符串 nodes → E_BAD_ARGS')
+
+  // ── N 写盘安全（docs/UI-V2-FIELDS-V6.md §3）────────────────────────
+  //   ui_page_write 整页替换时，新 spec 节点总数 < 磁盘旧页 → E_SHRINK 且**不落盘**；
+  //   force:true 放行；新增/持平不受影响；ui_nodes_add / ui_node_remove 不受影响。
+  section('N 写盘安全：少写节点 → E_SHRINK（不落盘）；force:true 放行')
+  const nProj = '写盘保护'
+  eq((await call('ui_project_create', { name: nProj })).ok, true, 'N1 建项目（写盘保护）')
+  const nCreated = await call('ui_page_create', { project: nProj, name: '保护页' })
+  eq(nCreated.ok, true, 'N2 建页')
+  const nId = nCreated.page.id
+  const nFile = pageFile(nProj, nId)
+  const bigSpec = {
+    name: '保护页',
+    root: {
+      type: 'col', id: 'root', gap: 8,
+      children: [
+        { type: 'text', id: 'n1', text: '一' },
+        { type: 'text', id: 'n2', text: '二' },
+        { type: 'card', id: 'n3', children: [{ type: 'text', id: 'n3a', text: '卡内' }] },
+        { type: 'button', id: 'n4', text: '按钮' }
+      ]
+    }
+  }
+  const nBig = await call('ui_page_write', { project: nProj, page: nId, spec: bigSpec })
+  eq(nBig.ok, true, 'N3 写入 6 个节点的页 → ok')
+  eq(countNodes(readPageDisk(nProj, nId).root), 6, 'N4 磁盘节点数 = 6（root + 2 文字 + 卡片 + 卡内文字 + 按钮）')
+  const revBig = nBig.rev
+  const shrinkSpec = {
+    name: '保护页',
+    root: {
+      type: 'col', id: 'root', gap: 8,
+      children: [
+        { type: 'text', id: 'n1', text: '只剩一' },
+        { type: 'text', id: 'n2', text: '只剩二' }
+      ]
+    }
+  }
+  const beforeShrinkText = readText(nFile)
+  const beforeShrinkBaks = bakFilesFor(nProj, nId).length
+  const shrink = await callErr('ui_page_write', { project: nProj, page: nId, spec: shrinkSpec, baseVersion: revBig })
+  eq(shrink.error && shrink.error.code, 'E_SHRINK', 'N5 少写节点（6 → 3）→ error.code = E_SHRINK')
+  ok(/少 3 个节点/.test((shrink.error || {}).message || ''), 'N6 message 说明会少 3 个节点')
+  ok(/旧 6 → 新 3/.test((shrink.error || {}).message || ''), 'N7 message 带「旧 X → 新 Y」')
+  ok(/force/.test((shrink.error || {}).message || ''), 'N8 message 提示 force:true')
+  eqJson(shrink.data, { oldCount: 6, newCount: 3 }, 'N9 data = {oldCount:6,newCount:3}')
+  eq(readText(nFile), beforeShrinkText, 'N10 E_SHRINK 时页面文件逐字节不变（没落盘）')
+  eq(bakFilesFor(nProj, nId).length, beforeShrinkBaks, 'N11 E_SHRINK 时没有多出 .backup（根本没走写盘）')
+  const forced = await call('ui_page_write', { project: nProj, page: nId, spec: shrinkSpec, baseVersion: revBig, force: true })
+  eq(forced.ok, true, 'N12 force:true → 正常写入（确认要覆盖）')
+  eq(countNodes(readPageDisk(nProj, nId).root), 3, 'N13 force 后磁盘节点数 = 3')
+  ok(forced.rev !== revBig, 'N14 force 后 rev 前进')
+  const same = await call('ui_page_write', { project: nProj, page: nId, spec: shrinkSpec, baseVersion: forced.rev })
+  eq(same.ok, true, 'N15 节点数持平 → 不用 force 也放行（不打扰正常流程）')
+  const growSpec = JSON.parse(JSON.stringify(shrinkSpec))
+  growSpec.root.children.push({ type: 'button', id: 'n5', text: '新增' })
+  const grow = await call('ui_page_write', { project: nProj, page: nId, spec: growSpec, baseVersion: same.rev })
+  eq(grow.ok, true, 'N16 节点数变多 → 放行')
+  eq(countNodes(readPageDisk(nProj, nId).root), 4, 'N17 变多后磁盘节点数 = 4')
+  const addN = await call('ui_nodes_add', { project: nProj, page: nId, nodes: [{ type: 'text', text: '增量加' }] })
+  eq(addN.ok, true, 'N18 ui_nodes_add 不受 E_SHRINK 影响（照常加）')
+  const removeN = await call('ui_node_remove', { project: nProj, page: nId, path: 'root.children[2]' })
+  eq(removeN.ok, true, 'N19 ui_node_remove 不受 E_SHRINK 影响（明确删除照做）')
+  eq(countNodes(readPageDisk(nProj, nId).root), 4, 'N20 remove 后节点数 = 4（4 + 1 - 1）')
+  const strForce = await callErr('ui_page_write', {
+    project: nProj, page: nId, spec: { name: '保护页', root: { type: 'col', id: 'root' } }, force: 'true'
+  })
+  eq(strForce.error && strForce.error.code, 'E_SHRINK', 'N21 force 只认布尔 true（字符串 "true" 不放行）')
+
+  // ── O 复制节点（docs/UI-V2-FIELDS-V7.md §3）──────────────────────────
+  //   ui_nodes_add { from }：深拷贝源节点**整棵子树**后插入 parent（缺省 root）；
+  //   新节点 id 全部重新生成；name 追加「 副本」（≤40 字截断）；
+  //   nodes 与 from 互斥；源不存在 → E_NOT_FOUND。
+  section('O v7 复制节点：from 深拷贝 / id 全换 / name 加「 副本」/ nodes 与 from 二选一')
+  const oCreated = await call('ui_page_create', { project: '工具项目', name: '复制页' })
+  eq(oCreated && oCreated.ok, true, 'O1 建复制页 → ok')
+  const oId = oCreated.page.id
+  const oRead = await call('ui_page_read', { project: '工具项目', page: oId })
+  const oSpec = {
+    name: '复制页',
+    root: {
+      type: 'col', id: 'root', gap: 8,
+      children: [
+        {
+          type: 'card', id: 'src-card', name: '登录卡片', pad: 12,
+          children: [
+            { type: 'text', id: 'src-title', text: '标题', role: 'h2' },
+            { type: 'list', id: 'src-list', items: 2, template: { type: 'text', id: 'src-tpl', text: '项' } }
+          ]
+        },
+        { type: 'icon', id: 'src-icon', name: 'star' }
+      ]
+    }
+  }
+  const oWrite = await call('ui_page_write', { project: '工具项目', page: oId, spec: oSpec, baseVersion: oRead.rev, force: true })
+  eq(oWrite && oWrite.ok, true, 'O2 写夹具页（card 子树 + icon）→ ok')
+  const srcIds = collectIds(readPageDisk('工具项目', oId).root.children[0])
+  eq(srcIds.length, 4, 'O3 源子树 4 个节点（card / text / list / template）都有 id')
+  // ① from = 路径
+  const cpA = await call('ui_nodes_add', { project: '工具项目', page: oId, from: 'root.children[0]' })
+  eq(cpA && cpA.ok, true, 'O4 from 传路径 → ok')
+  eq(cpA.added, 1, 'O5 added = 1（只加克隆出来的根节点）')
+  eqJson(cpA.parent, 'root', 'O6 parent 缺省 root')
+  eqJson(cpA.from, 'root.children[0]', 'O7 回显解析后的源路径')
+  const oAt = function (n, i) { return (n && Array.isArray(n.children) ? n.children[i] : null) || {} }
+  const oDisk1 = readPageDisk('工具项目', oId)
+  eq(((oDisk1.root || {}).children || []).length, 3, 'O8 root 多了一个克隆节点（2 → 3）')
+  const cloneRoot = oAt(oDisk1.root, 2)
+  eq(cloneRoot.name, '登录卡片 副本', 'O9 克隆根节点 name 追加「 副本」')
+  eq((cloneRoot.children || []).length, 2, 'O10 整棵子树深拷贝（2 个直接子节点）')
+  const cloneIds = collectIds(cloneRoot)
+  eq(cloneIds.length, 4, 'O11 克隆子树节点数一致（4 个）')
+  ok(cloneIds.length === 4 && cloneIds.every(function (id) { return srcIds.indexOf(id) < 0 }),
+    'O12 克隆子树 id 全部重新生成（没沿用源 id）')
+  const allOIds = collectIds(oDisk1.root)
+  eq(new Set(allOIds).size, allOIds.length, 'O13 整页 id 仍然唯一')
+  eqJson(cpA.ids, [cloneRoot.id], 'O14 返回的 ids = 克隆出来的根节点 id')
+  const bare = function (n) {
+    const c = JSON.parse(JSON.stringify(n))
+    ;(function walk(x) {
+      delete x.id
+      delete x.name
+      if (Array.isArray(x.children)) x.children.forEach(walk)
+      if (x.template && typeof x.template === 'object') walk(x.template)
+    })(c)
+    return c
+  }
+  eqJson(bare(cloneRoot), bare(oAt(oDisk1.root, 0)), 'O15 除 id/name 外内容与源逐字节一致（含 list.template）')
+  // ② from = 节点 id
+  const cpB = await call('ui_nodes_add', { project: '工具项目', page: oId, from: 'src-icon' })
+  eq(cpB && cpB.ok, true, 'O16 from 传节点 id → ok')
+  eqJson(cpB.from, 'root.children[1]', 'O17 id 定位到真实路径（root.children[1]）')
+  const oDisk2 = readPageDisk('工具项目', oId)
+  const iconClone = oAt(oDisk2.root, 3)
+  eq(iconClone.name, 'star', 'O18 icon.name 是图标枚举 → 不加「 副本」（否则会被宿主拒）')
+  ok(typeof iconClone.id === 'string' && Array.isArray(cpB.ids) && iconClone.id === cpB.ids[0],
+    'O19 icon 克隆 id 已重新生成并落盘')
+  ok(typeof iconClone.id === 'string' && iconClone.id !== 'src-icon', 'O20 icon 克隆没沿用源 id')
+  // ③ 深拷贝独立性：改源 → 克隆不变
+  const updSrc = await call('ui_node_update', {
+    project: '工具项目', page: oId, path: 'root.children[0].children[0]', patch: { text: '改过的源' }
+  })
+  eq(updSrc && updSrc.ok, true, 'O21 改源节点文字 → ok')
+  const oDisk3 = readPageDisk('工具项目', oId)
+  eq(oAt(oAt(oDisk3.root, 2), 0).text, '标题', 'O22 克隆与源互不影响（深拷贝，不是引用）')
+  eq(oAt(oAt(oDisk3.root, 0), 0).text, '改过的源', 'O23 源节点自己的改动生效')
+  // ④ name 超 40 字：截断的是原名，后缀保留
+  const longName = '长'.repeat(40)
+  await call('ui_node_update', { project: '工具项目', page: oId, path: 'root.children[0]', patch: { name: longName } })
+  const cpC = await call('ui_nodes_add', { project: '工具项目', page: oId, from: 'root.children[0]' })
+  eq(cpC && cpC.ok, true, 'O24 源名字 40 字时仍能克隆 → ok')
+  const longClone = oAt(readPageDisk('工具项目', oId).root, 4)
+  eq(String(longClone.name || '').length, 40, 'O25 克隆名 ≤ 40 字（先截原名再加后缀）')
+  ok(/ 副本$/.test(String(longClone.name || '')), 'O26 截断后仍以「 副本」结尾')
+  // ⑤ 错误契约 + 不落盘
+  const oBefore = readText(pageFile('工具项目', oId))
+  const bothO = await callErr('ui_nodes_add', {
+    project: '工具项目', page: oId, from: 'root.children[0]', nodes: [{ type: 'text', text: 'x' }]
+  })
+  eq((bothO.error || {}).code, 'E_BAD_ARGS', 'O27 nodes 与 from 同时给 → E_BAD_ARGS')
+  ok(/二选一/.test((bothO.error || {}).message || ''), 'O28 message 说明 nodes / from 二选一')
+  const missPath = await callErr('ui_nodes_add', { project: '工具项目', page: oId, from: 'root.children[99]' })
+  eq((missPath.error || {}).code, 'E_NOT_FOUND', 'O29 from 指向不存在的路径 → E_NOT_FOUND')
+  const missId = await callErr('ui_nodes_add', { project: '工具项目', page: oId, from: 'no-such-id' })
+  eq((missId.error || {}).code, 'E_NOT_FOUND', 'O30 from 指向不存在的 id → E_NOT_FOUND')
+  const neitherO = await callErr('ui_nodes_add', { project: '工具项目', page: oId })
+  eq((neitherO.error || {}).code, 'E_BAD_ARGS', 'O31 nodes / from 都不给 → E_BAD_ARGS')
+  const badParentO = await callErr('ui_nodes_add', {
+    project: '工具项目', page: oId, parent: 'root.children[99]', from: 'root.children[0]'
+  })
+  eq((badParentO.error || {}).code, 'E_BAD_ARGS', 'O32 parent 不存在 → E_BAD_ARGS')
+  eq(((await callErr('ui_nodes_add', { project: '工具项目', page: 'no-such-page', from: 'root' })).error || {}).code,
+    'E_NOT_FOUND', 'O33 page 不存在 → E_NOT_FOUND')
+  eq(readText(pageFile('工具项目', oId)), oBefore, 'O34 所有失败都没有落盘')
+  // ⑥ 冻结入参 + 参数表 + 备份纪律
+  const frozenAdd = await call('ui_nodes_add', deepFreeze({ project: '工具项目', page: oId, from: 'src-icon' }))
+  ok(frozenAdd && frozenAdd.ok === true, 'O35 冻结入参 + from 也能克隆（不把冻结对象塞进页面树）')
+  const defAdd = tools.get('ui_nodes_add')
+  ok(!!defAdd.parameters.from && defAdd.parameters.from.type === 'string', 'O36 参数表有 from（string）')
+  ok(!defAdd.parameters.nodes.required, 'O37 nodes 不再是必填（与 from 二选一）')
+  eq(Object.keys(defAdd.parameters).length, 5, 'O38 ui_nodes_add 5 个参数（含 v7 的 from）')
+  ok(/from/.test(defAdd.description || ''), 'O39 描述说明 from（复制节点、id 全换、name 加「 副本」）')
+  const oBak = bakFilesFor('工具项目', oId).length
+  ok(oBak > 0 && oBak <= 5, 'O40 克隆同样走 .backup，且备份仍只留最近 5 份')
+
+  // ── Q ui_help（2026-12-10）：自描述能力清单 ─────────────────────────
+  //   目标：任何会话只凭 16 个工具描述 + ui_help，就能查清 UI 话布能写什么/怎么动，
+  //   不需要主人转述。字段表必须从宿主真实表生成（不是手抄），这里逐类型逐字段比对。
+  section('Q ui_help：自描述能力清单（topic 五档 / 表与真实白名单一致 / 16 个描述都指向它）')
+  // 解析 fields 表：`| col/row/card | gap pad … |` → { typeSet, byType }
+  function parseHelpFieldRows(helpText) {
+    const typeSet = new Set()
+    const byType = {}
+    String(helpText || '').split('\n').forEach(function (line) {
+      if (line.charAt(0) !== '|') return
+      const cells = line.split('|')
+      const first = (cells[1] || '').trim()
+      const second = (cells[2] || '').trim()
+      if (!first || first === '控件' || /^-+$/.test(first)) return
+      const fields = second.split(/\s+/).filter(function (x) { return !!x })
+        .map(function (x) { return x.replace(/\*$/, '') })
+      first.split('/').forEach(function (t) {
+        typeSet.add(t)
+        byType[t] = fields.slice()
+      })
+    })
+    return { typeSet: typeSet, byType: byType }
+  }
+
+  const helpAll = await call('ui_help', {})
+  eq(helpAll && helpAll.ok, true, 'Q1 ui_help 无参 → ok')
+  eq(helpAll && helpAll.topic, 'all', 'Q2 缺省 topic = all')
+  ok(typeof (helpAll || {}).help === 'string' && helpAll.help.length > 0, 'Q3 返回 markdown 字符串')
+  eq(helpAll && helpAll.chars, (helpAll.help || '').length, 'Q4 chars = markdown 实际字符数')
+  eq(helpAll && helpAll.max, 4096, 'Q5 声明输出上限 4096')
+  ;['## topics', '## fields', '## actions', '## state', '## errors'].forEach(function (h) {
+    ok((helpAll.help || '').indexOf(h) >= 0, 'Q6 all 含五段标题 ' + h)
+  })
+  eq(api.uiToolHelpMarkdown('all'), helpAll.help, 'Q7 工具输出 = uiToolHelpMarkdown("all")（同一份内容）')
+
+  // ② fields 表控件类型集合 = UI_STORE_FIELDS_BY_TYPE 的键；每个类型的字段集合也逐个相等
+  const helpFields = await call('ui_help', { topic: 'fields' })
+  const parsedFields = parseHelpFieldRows(helpFields.help || '')
+  eqJson(Array.from(parsedFields.typeSet).sort(), Object.keys(api.UI_STORE_FIELDS_BY_TYPE).sort(),
+    'Q8 fields 表的控件类型集合 = UI_STORE_FIELDS_BY_TYPE 的键（集合相等，防漏）')
+  eqJson(Array.from(parsedFields.typeSet).sort(), Object.keys(api.UI_STORE_TYPES).sort(),
+    'Q9 fields 表的控件类型集合 = UI_STORE_TYPES 的键')
+  Object.keys(api.UI_STORE_FIELDS_BY_TYPE).forEach(function (type) {
+    eqJson((parsedFields.byType[type] || []).slice().sort(),
+      Object.keys(api.UI_STORE_FIELDS_BY_TYPE[type]).sort(),
+      'Q10 「' + type + '」行的字段 = 真实白名单（生成而非手抄）')
+  })
+  // ③ 抽样：text / badge / divider / frame / button 各验 3 个字段确实在对应白名单里
+  const helpSamples = {
+    text: ['text', 'role', 'color'],
+    badge: ['text', 'bg', 'radius'],
+    divider: ['inset', 'color', 'thickness'],
+    frame: ['w', 'h', 'radius'],
+    button: ['text', 'variant', 'bg'],
+  }
+  Object.keys(helpSamples).forEach(function (type) {
+    helpSamples[type].forEach(function (f) {
+      ok(api.UI_STORE_FIELDS_BY_TYPE[type][f] === 1,
+        'Q11 抽样：' + type + '.' + f + ' 真在 UI_STORE_FIELDS_BY_TYPE 里')
+      ok((parsedFields.byType[type] || []).indexOf(f) >= 0,
+        'Q11 抽样：字段表里也有 ' + type + '.' + f)
+    })
+  })
+  // ④ 别名（fontSize / borderWidth / borderRadius / color / underline）都在表里被标注
+  const fieldsHelpText = helpFields.help || ''
+  ;['fontSize', 'borderWidth', 'borderRadius', 'color', 'underline'].forEach(function (f) {
+    ok(fieldsHelpText.indexOf(f + '*') >= 0, 'Q12 表里标了别名 ' + f + '*')
+  })
+  ;[['fontSize', 'size'], ['fontWeight', 'weight'], ['borderWidth', 'thickness'],
+    ['borderRadius', 'radius'], ['color', 'fg'], ['textDecoration', 'underline']].forEach(function (pair) {
+    ok(fieldsHelpText.indexOf(pair[0] + '↔' + pair[1]) >= 0,
+      'Q13 别名说明 ' + pair[0] + '↔' + pair[1])
+  })
+
+  // ⑥ actions 含全部动作关键字；state / errors 覆盖任务书点名的内容
+  const helpActions = await call('ui_help', { topic: 'actions' })
+  ;['go:', 'back:', 'select:', 'copy:', 'toggle:', 'show:', 'hide:', 'open:', 'close', 'scroll:'].forEach(function (k) {
+    ok((helpActions.help || '').indexOf(k) >= 0, 'Q14 actions 含动作关键字 ' + k)
+  })
+  ok((helpActions.help || '').indexOf('on 两种写法') >= 0, 'Q15 actions 说明 on 的两种写法')
+  ok((helpActions.help || '').indexOf('{"click":"select:tab:b"}') >= 0, 'Q16 actions 给出对象写法示例')
+  const helpState = await call('ui_help', { topic: 'state' })
+  ;['group', 'value', 'when', 'page.state', 'default'].forEach(function (k) {
+    ok((helpState.help || '').indexOf(k) >= 0, 'Q17 state 含 ' + k)
+  })
+  const helpErrors = await call('ui_help', { topic: 'errors' })
+  ;['E_SHRINK', 'force:true', 'E_BAD_SPEC', 'E_BAD_ARGS', 'E_NOT_FOUND', 'E_EXISTS'].forEach(function (k) {
+    ok((helpErrors.help || '').indexOf(k) >= 0, 'Q18 errors 含 ' + k)
+  })
+  ;[helpFields, helpActions, helpState, helpErrors].forEach(function (v) {
+    ok((helpAll.help || '').indexOf(v.help) >= 0, 'Q19 all 里原样嵌入了 topic=' + v.topic + ' 的内容')
+  })
+  const badTopic = await callErr('ui_help', { topic: 'nope' })
+  eq((badTopic.error || {}).code, 'E_BAD_ARGS', 'Q20 未知 topic → E_BAD_ARGS')
+
+  // ⑤ 16 个工具描述都含「ui_help」提示（含 ui_help 自己）
+  eq(tools.size, 16, 'Q21 正好 16 个 ui_* 工具（15 个业务工具 + ui_help）')
+  const HELP_HINT = '字段/动作拿不准时先调 ui_help（不用猜）'
+  TOOL_NAMES.forEach(function (n) {
+    const desc = (tools.get(n) || {}).description || ''
+    ok(desc.indexOf('ui_help') >= 0, 'Q22 ' + n + ' 的描述提到 ui_help')
+    ok(desc.indexOf(HELP_HINT) >= 0, 'Q23 ' + n + ' 的描述含统一提示语')
+  })
+
+  // ⑦ 输出长度 ≤ 4096 字符（每档都查）；ui_page_write 描述写明 E_SHRINK + force
+  ok(helpAll.chars <= 4096, 'Q24 all 输出 ≤ 4096 字符（实际 ' + helpAll.chars + '）')
+  for (const t of ['fields', 'actions', 'state', 'errors']) {
+    const v = await call('ui_help', { topic: t })
+    ok(v.chars <= 4096, 'Q24 topic=' + t + ' 输出 ≤ 4096 字符（实际 ' + v.chars + '）')
+  }
+  const pwHelpDesc = (tools.get('ui_page_write') || {}).description || ''
+  ok(pwHelpDesc.indexOf('E_SHRINK') >= 0, 'Q25 ui_page_write 描述写明 E_SHRINK')
+  ok(pwHelpDesc.indexOf('force:true') >= 0, 'Q26 ui_page_write 描述写明 force:true 放行')
+
+  // ⑧ render：模型看到的是 Markdown 原文，而不是带 \n 转义的 JSON 字符串
+  const helpRendered = tools.get('ui_help').output.render({},
+    JSON.stringify({ ok: true, topic: 'all', chars: 3, max: 4096, help: '## fields\nx' }))
+  eq(helpRendered[0] && helpRendered[0].text, '## fields\nx', 'Q27 render 把 help 当 Markdown 原文输出')
+
+  // ⑨ 文档镜像：docs/UI-CHEATSHEET.md 与 ui_help(all) 同内容（以 ui_help 为准）
+  const normHelp = function (s) { return String(s == null ? '' : s).replace(/\r\n/g, '\n').trim() }
+  const cheatSheet = readText(path.join(ROOT, 'docs', 'UI-CHEATSHEET.md'))
+  ok(!!cheatSheet, 'Q28 docs/UI-CHEATSHEET.md 存在')
+  eq(normHelp(cheatSheet), normHelp(helpAll.help), 'Q29 文档与 ui_help(all) 同内容（镜像，非手抄）')
+  ok(normHelp(cheatSheet).indexOf('以 ui_help 输出为准') >= 0, 'Q30 文档写明「以 ui_help 输出为准」')
 
   // 收尾
   try { fs.rmSync(base, { recursive: true, force: true }) } catch (_) {}

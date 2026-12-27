@@ -27,40 +27,54 @@
   const UI_STORE_MAX_NODES = 2000
   const UI_STORE_MAX_DEPTH = 20
   const UI_STORE_NAME_MAX = 80
+  // ★ v6（docs/UI-V2-FIELDS-V6.md §2）：节点的图层名（name）上限 40 字（frame 沿用 80，语义不变）
+  const UI_STORE_NODE_NAME_MAX = 40
   const UI_STORE_PAGE_ID_RE = /^p-[0-9a-z]{4,16}$/
   const UI_STORE_PROJECT_ID_RE = /^[A-Za-z0-9_\-\u3400-\u9FFF]{1,64}$/
   const UI_STORE_NODE_ID_RE = /^[A-Za-z0-9_\-\u3400-\u9FFF]{1,64}$/
   const UI_STORE_SIZES_MIN = 8
   const UI_STORE_SIZES_MAX = 4000
+  // ★ v8（docs/UI-V2-FIELDS-V8.md §2）：页级初始状态 page.state 的上限
+  //   { 组名: 字符串值 }，最多 50 组，键 / 值都 ≤40 字（非字符串 400 点名）
+  const UI_STORE_STATE_MAX = 50
+  const UI_STORE_STATE_TEXT_MAX = 40
 
   // 控件类型（与 lib/ui/ui-canvas.js 同源）
   const UI_STORE_TYPES = {
-    col: 1, row: 1, card: 1, list: 1,
+    col: 1, row: 1, card: 1, list: 1, frame: 1,
     text: 1, button: 1, input: 1, image: 1, icon: 1,
     divider: 1, switch: 1, badge: 1, avatar: 1,
   }
   // 通用字段（契约 §3：任何控件都可以有）
-  const UI_STORE_UNIVERSAL = { id: 1, hidden: 1, pin: 1, on: 1 }
+  //   ★ v4（docs/UI-V2-FIELDS-V4.md §1/§7）：x / y / w / h 对**任何节点**都合法
+  //     —— 写盘必须放行（渲染器 lib/ui/ui-canvas.js 已支持）；
+  //        frame 的 w/h 仍是**必填**（下面的 uiStoreValidateNode 先拦）
+  //   ★ v6（docs/UI-V2-FIELDS-V6.md §1/§2）：name / opacity / backdropBlur / hover / active /
+  //     bgGradient 对**任何节点**都合法（与渲染器 UNIVERSAL 逐字一致）
+  const UI_STORE_UNIVERSAL = { id: 1, hidden: 1, pin: 1, on: 1, x: 1, y: 1, w: 1, h: 1,
+    name: 1, opacity: 1, backdropBlur: 1, hover: 1, active: 1, bgGradient: 1 }
   // 每个控件**真正读**的字段（逐条与 lib/ui/ui-canvas.js 的 FIELDS_BY_TYPE 一致；
   //   tools/test-ui-v2-store.cjs 会深比较两份表，哪天一边加了字段另一边没加 → 测试红）
+  //   ⚠️ 键顺序也必须一致（K 段用 JSON.stringify 深比较）
   const UI_STORE_FIELDS_BY_TYPE = {
-    col: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, flex: 1 },
-    row: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, flex: 1 },
-    card: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, flex: 1 },
-    list: { items: 1, template: 1, times: 1, gap: 1 },
-    text: { text: 1, role: 1, size: 1, weight: 1, color: 1, align: 1 },
-    button: { text: 1, variant: 1, full: 1, disabled: 1 },
-    input: { label: 1, hint: 1, value: 1, secure: 1, multiline: 1 },
-    image: { src: 1, ratio: 1, alt: 1 },
-    icon: { name: 1, size: 1, color: 1 },
-    divider: { inset: 1 },
-    switch: { label: 1, on: 1 },
-    badge: { text: 1, size: 1 },
-    avatar: { src: 1, alt: 1, text: 1, size: 1 },
+    col: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, borderRadius: 1, flex: 1, shadow: 1, borderWidth: 1, borderColor: 1, overflow: 1 , group: 1, value: 1, when: 1 },
+    row: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, borderRadius: 1, flex: 1, shadow: 1, borderWidth: 1, borderColor: 1, overflow: 1 , group: 1, value: 1, when: 1 },
+    card: { gap: 1, pad: 1, align: 1, justify: 1, wrap: 1, bg: 1, radius: 1, borderRadius: 1, flex: 1, shadow: 1, borderWidth: 1, borderColor: 1, overflow: 1 , group: 1, value: 1, when: 1 },
+    list: { items: 1, template: 1, times: 1, gap: 1, overflow: 1 , group: 1, value: 1, when: 1 },
+    text: { text: 1, role: 1, size: 1, weight: 1, fontSize: 1, fontWeight: 1, color: 1, align: 1, letterSpacing: 1, lineHeight: 1, writingMode: 1, rotate: 1, underline: 1, textDecoration: 1, underlineColor: 1, underlineThickness: 1 , group: 1, value: 1, when: 1 },
+    button: { text: 1, variant: 1, full: 1, disabled: 1, bg: 1, fg: 1, color: 1, fontSize: 1, fontWeight: 1, letterSpacing: 1, lineHeight: 1, writingMode: 1, radius: 1, borderRadius: 1, shadow: 1, borderWidth: 1, borderColor: 1 , group: 1, value: 1, when: 1 },
+    input: { label: 1, hint: 1, value: 1, secure: 1, multiline: 1 , group: 1, when: 1 },
+    image: { src: 1, ratio: 1, alt: 1, radius: 1, borderRadius: 1, fit: 1 , group: 1, value: 1, when: 1 },
+    icon: { name: 1, size: 1, color: 1 , group: 1, value: 1, when: 1 },
+    divider: { inset: 1, color: 1, thickness: 1, borderWidth: 1 , group: 1, value: 1, when: 1 },
+    switch: { label: 1, on: 1 , group: 1, value: 1, when: 1 },
+    badge: { text: 1, size: 1, fontSize: 1, bg: 1, color: 1, radius: 1, borderRadius: 1 , group: 1, value: 1, when: 1 },
+    avatar: { src: 1, alt: 1, text: 1, size: 1 , group: 1, value: 1, when: 1 },
+    frame: { name: 1, w: 1, h: 1, radius: 1, borderRadius: 1, bg: 1, shadow: 1, pad: 1, gap: 1, overflow: 1, borderWidth: 1, borderColor: 1 , group: 1, value: 1, when: 1 },
   }
   // 字段 → 值类型（每个白名单字段都必须在这里有一行；漏了会被校验器点名）
   const UI_STORE_FIELD_KIND = {
-    id: 'id', hidden: 'boolean', pin: 'pin', on: 'on',
+    id: 'id', hidden: 'boolean', pin: 'pin', on: 'on', group: 'string', value: 'string', when: 'string',
     gap: 'number', pad: 'number', align: 'string', justify: 'string',
     wrap: 'boolean', bg: 'string', radius: 'number', flex: 'number',
     items: 'items', template: 'node', times: 'number',
@@ -68,15 +82,68 @@
     variant: 'variant', full: 'boolean', disabled: 'boolean',
     label: 'string', hint: 'string', value: 'string', secure: 'boolean', multiline: 'boolean',
     src: 'string', ratio: 'number', alt: 'string',
-    name: 'icon',
+    name: 'name',
     inset: 'number',
+    // ── v3（docs/UI-V2-FIELDS-V3.md）──
+    shadow: 'shadow',            // 枚举 none / sm / md / lg（v6 增 soft / medium / strong）+ 任意 CSS 字符串
+    borderWidth: 'length',       // 非负 px（0 = 无边框）
+    borderColor: 'string',
+    fg: 'string',
+    letterSpacing: 'number',     // 可为负
+    lineHeight: 'positive',      // < 4 当倍数，否则 px
+    writingMode: 'writingMode',  // 枚举 vertical / vertical-rl（v6）
+    rotate: 'number',            // deg
+    thickness: 'length',
+    w: 'frameSize',              // 固定宽（8–4000 整数）；frame 必填，其它类型可选
+    h: 'frameSize',              // 固定高（同上）
+    overflow: 'overflow',        // 枚举 hidden / visible / auto
+    // ── v4（docs/UI-V2-FIELDS-V4.md）──
+    x: 'number',                 // 绝对定位 left（px，可负）
+    y: 'number',                 // 绝对定位 top（px，可负）
+    fit: 'fit',                  // image 的 object-fit 枚举
+    // ── v6（docs/UI-V2-FIELDS-V6.md §1）──
+    opacity: 'opacity',          // 0–1
+    backdropBlur: 'backdrop',    // 非负 px（backdrop-filter: blur）
+    hover: 'hover',              // {bg?, color?, lift?}
+    active: 'active',            // {bg?, color?}
+    bgGradient: 'gradient',      // {from, to, angle?}
+    fontSize: 'positive',        // text.size 的别名（> 0）
+    fontWeight: 'number',        // text.weight 的别名
+    // ── v7（docs/UI-V2-FIELDS-V7.md §2.2）──
+    borderRadius: 'number',      // radius 的全局别名（同时存在时 radius 优先）
+    // ── v8（docs/UI-V2-FIELDS-V8.md §1）──
+    underline: 'boolean',        // 文字下划线（最简写法；是 textDecoration 的别名）
+    textDecoration: 'string',    // 与 CSS 同名；写了它就压过 underline
+    underlineColor: 'string',    // → text-decoration-color
+    underlineThickness: 'length' // px（非负）→ text-decoration-thickness
+  }
+  // ★ v3：新枚举的唯一真源（契约 §5 点名 shadow / writingMode / overflow 必须收口到这里）
+  //   键名 = 值类型名（uiStoreValidateField 的 kind 直接查这张表）
+  //   ⚠️ 与 lib/ui/ui-canvas.js 的 ENUMS 同名同值（test-ui-v2-store 深比较）
+  //   ★ v4：fit（image 的 object-fit）；shadow 另允许数字 0/1/2/3（见 uiStoreValidateField）
+  //   ★ v6（docs/UI-V2-FIELDS-V6.md §1）：shadow 增 soft / medium / strong；
+  //     writingMode 增 vertical-rl（与 vertical 等价）
+  const UI_STORE_ENUMS = {
+    shadow: ['none', 'sm', 'md', 'lg', 'soft', 'medium', 'strong'],
+    writingMode: ['vertical', 'vertical-rl'],
+    overflow: ['hidden', 'visible', 'auto'],
+    fit: ['cover', 'contain', 'fill'],
   }
   // 枚举值（与渲染器 / v1 setProp 同一套，避免"写得进去、渲染不认"）
   const UI_STORE_ROLES = { h1: 1, h2: 1, h3: 1, title: 1, subtitle: 1, body: 1, caption: 1, hint: 1 }
   const UI_STORE_VARIANTS = ['primary', 'ghost', 'danger']
+  // 图标集：与 lib/ui/ui-canvas.js 的 ICONS 逐字一致（v3：20 → 59；契约 §4 的名单是唯一真源）
   const UI_STORE_ICONS = ['user', 'mail', 'lock', 'search', 'plus', 'check', 'close',
     'arrow-left', 'arrow-right', 'home', 'list', 'settings', 'bell',
-    'heart', 'star', 'more', 'edit', 'trash', 'download', 'image']
+    'heart', 'star', 'more', 'edit', 'trash', 'download', 'image',
+    // —— v3 新增 39 个 ——
+    'copy', 'qrcode', 'refresh', 'power', 'link', 'link-off', 'wifi', 'wifi-off', 'globe', 'shield', 'server',
+    'cloud', 'database', 'terminal', 'code', 'calendar', 'clock', 'play', 'pause', 'stop', 'microphone',
+    'camera', 'upload', 'share', 'filter', 'sort', 'grid', 'layers', 'eye', 'eye-off', 'info', 'alert', 'help',
+    'chevron-left', 'chevron-right', 'chevron-up', 'chevron-down', 'menu', 'dots-vertical']
+  // frame（画板）的固定尺寸边界（契约 §3：w/h 必填，8–4000）
+  const UI_STORE_FRAME_SIZE_MIN = UI_STORE_SIZES_MIN
+  const UI_STORE_FRAME_SIZE_MAX = UI_STORE_SIZES_MAX
   const UI_STORE_PIN_KEYS = ['left', 'right', 'top', 'bottom', 'cx', 'cy', 'w', 'h']
 
   // ── 小工具 ────────────────────────────────────────────────────────────
@@ -138,6 +205,37 @@
 
   // ══ 校验：页面 / 节点 / 字段（写盘前必过）════════════════════════════════
   //   path 一律用「root.children[2].gap」这种可读路径回给调用方（规范 §校验 5）
+  // ★ v8（docs/UI-V2-FIELDS-V8.md §2）：页级初始状态 page.state = { 组名: 字符串值 }
+  //   · 只收普通对象；最多 50 组；键 / 值都 ≤40 字；值必须是字符串（非字符串 400 点名）
+  //   · 写盘 / 读回原样保留（键顺序不变）；不进节点白名单（它是页面字段，不是节点字段）
+  function uiStoreValidateState(state) {
+    if (!uiStorePlainObject(state)) {
+      return uiStoreErr('页面 state 必须是对象 {组名: 字符串值}（收到：' + JSON.stringify(state) + '）', 'state')
+    }
+    const keys = Object.keys(state)
+    if (keys.length > UI_STORE_STATE_MAX) {
+      return uiStoreErr('页面 state 最多 ' + UI_STORE_STATE_MAX + ' 组（收到 ' + keys.length + ' 组）', 'state')
+    }
+    const out = {}
+    for (const g of keys) {
+      const p = g ? 'state.' + g : 'state'
+      if (!g) return uiStoreErr('页面 state 的组名不能为空', p)
+      if (g.length > UI_STORE_STATE_TEXT_MAX) {
+        return uiStoreErr('页面 state 的组名太长（最多 ' + UI_STORE_STATE_TEXT_MAX + ' 个字符，收到 ' + g.length + ' 个）：' + g, p)
+      }
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(g)) return uiStoreErr('页面 state 的组名不能包含控制字符', p)
+      const v = state[g]
+      if (typeof v !== 'string') {
+        return uiStoreErr('页面 ' + p + ' 必须是字符串（收到：' + JSON.stringify(v) + '）', p)
+      }
+      if (v.length > UI_STORE_STATE_TEXT_MAX) {
+        return uiStoreErr('页面 ' + p + ' 太长（最多 ' + UI_STORE_STATE_TEXT_MAX + ' 个字符，收到 ' + v.length + ' 个）', p)
+      }
+      out[g] = v
+    }
+    return { ok: true, value: out }
+  }
+
   function uiStoreValidatePage(page, lenient) {
     if (!uiStorePlainObject(page)) return uiStoreErr('页面必须是 JSON 对象', 'page')
     if (page.version !== UI_STORE_VERSION) return uiStoreErr('页面 version 必须是 2', 'version')
@@ -176,9 +274,18 @@
     const topOk = {
       version: 1, id: 1, name: 1, size: 1, platform: 1, paper: 1,
       notes: 1, root: 1, createdAt: 1, updatedAt: 1,
+      // ★ v8（docs/UI-V2-FIELDS-V8.md §2）：页级初始状态（可选）
+      state: 1,
     }
     for (const key of Object.keys(page)) {
       if (!uiStoreHas(topOk, key)) return uiStoreErr('未知页面字段 "' + key + '"', key)
+    }
+    // ★ v8：state 只做页面级校验（不进节点白名单）；写盘时原样保留键顺序
+    if (page.state !== undefined) {
+      const sv = uiStoreValidateState(page.state)
+      if (!sv.ok) return sv
+      if (sv.value === undefined) delete page.state
+      else page.state = sv.value
     }
     if (!page.root) return uiStoreErr('缺 root（节点树）', 'root')
     const st = { ids: new Set(), count: 0 }
@@ -216,6 +323,16 @@
     const type = node.type
     if (typeof type !== 'string' || !uiStoreHas(UI_STORE_TYPES, type)) {
       return uiStoreErr('未知控件类型 "' + String(node.type) + '"（可用：' + Object.keys(UI_STORE_TYPES).join(' / ') + '）', p + '.type')
+    }
+    // ★ v3：frame（画板）的固定尺寸 **必填**（契约 §3：w/h 必填 8–4000，超出部分裁剪）
+    //   缺一端就拒 —— 「画板没尺寸」= 布局塌掉，不能静默给个默认值 ✗
+    if (type === 'frame') {
+      if (node.w === undefined || node.w === null || node.w === '') {
+        return uiStoreErr('画板 frame 必须写 w（' + UI_STORE_FRAME_SIZE_MIN + '–' + UI_STORE_FRAME_SIZE_MAX + ' 的整数）', p + '.w')
+      }
+      if (node.h === undefined || node.h === null || node.h === '') {
+        return uiStoreErr('画板 frame 必须写 h（' + UI_STORE_FRAME_SIZE_MIN + '–' + UI_STORE_FRAME_SIZE_MAX + ' 的整数）', p + '.h')
+      }
     }
     // id：缺则按路径自动生成（规范 §校验 2）；有则必须唯一
     if (node.id === undefined || node.id === null || node.id === '') {
@@ -271,12 +388,119 @@
     return id
   }
 
+  // ★ v6（docs/UI-V2-FIELDS-V6.md §1）：任意 CSS 阴影字符串（与渲染器 isShadowCssString 同口径）
+  //   · 至少一个数字（长度）；不带 ; { }；字符集只允许 CSS 阴影里会出现的东西
+  function uiStoreIsCustomShadow(v) {
+    const s = String(v == null ? '' : v)
+    if (!s || s.length > 200) return false
+    if (!/\d/.test(s)) return false
+    if (/[;{}]/.test(s)) return false
+    return /^[-a-zA-Z0-9#.,%()\/\s]+$/.test(s)
+  }
+  // ★ v6（契约 §1）：hover = {bg?, color?, lift?}；active = {bg?, color?}
+  //   ★ v7（docs/UI-V2-FIELDS-V7.md §2.3）：active 也收 lift（与 hover 对齐）
+  const UI_STORE_FX_KEYS = {
+    hover: { bg: 1, color: 1, lift: 1 },
+    active: { bg: 1, color: 1, lift: 1 },
+  }
+  function uiStoreValidateFxObject(kind, value, p) {
+    const shape = UI_STORE_FX_KEYS[kind]
+    if (!uiStorePlainObject(value)) {
+      return uiStoreErr(kind + ' 必须是对象 {bg?, color?, lift?}' +
+        '（收到：' + JSON.stringify(value) + '）', p)
+    }
+    const out = {}
+    for (const k of Object.keys(value)) {
+      if (!uiStoreHas(shape, k)) {
+        return uiStoreErr(kind + ' 不支持键 "' + k + '"（可用：' + Object.keys(shape).join(' / ') + '）', p + '.' + k)
+      }
+      if (k === 'lift') {
+        const n = Number(value[k])
+        if (!isFinite(n)) return uiStoreErr(kind + '.lift 必须是数字（收到：' + JSON.stringify(value[k]) + '）', p + '.' + k)
+        out[k] = n
+      } else {
+        if (typeof value[k] !== 'string' || !value[k]) {
+          return uiStoreErr(kind + '.' + k + ' 必须是非空字符串（颜色 / 主题 token）', p + '.' + k)
+        }
+        out[k] = value[k]
+      }
+    }
+    return { ok: true, value: out }
+  }
+  // ★ v6（契约 §1）：bgGradient = {from, to, angle?}
+  function uiStoreValidateGradient(value, p) {
+    if (!uiStorePlainObject(value)) {
+      return uiStoreErr('bgGradient 必须是对象 {from, to, angle?}（收到：' + JSON.stringify(value) + '）', p)
+    }
+    for (const k of Object.keys(value)) {
+      if (k !== 'from' && k !== 'to' && k !== 'angle') {
+        return uiStoreErr('bgGradient 不支持键 "' + k + '"（可用：from / to / angle）', p + '.' + k)
+      }
+    }
+    if (typeof value.from !== 'string' || !value.from) {
+      return uiStoreErr('bgGradient.from 必须是非空字符串（起始颜色）', p + '.from')
+    }
+    if (typeof value.to !== 'string' || !value.to) {
+      return uiStoreErr('bgGradient.to 必须是非空字符串（结束颜色）', p + '.to')
+    }
+    const out = { from: value.from, to: value.to }
+    if (value.angle !== null && value.angle !== undefined && value.angle !== '') {
+      const ang = Number(value.angle)
+      if (!isFinite(ang)) {
+        return uiStoreErr('bgGradient.angle 必须是数字（收到：' + JSON.stringify(value.angle) + '）', p + '.angle')
+      }
+      out.angle = ang
+    }
+    return { ok: true, value: out }
+  }
+
+  // ★ v7（docs/UI-V2-FIELDS-V7.md §1）：条件样式 —— 五个样式字段既收静态值，
+  //   也收状态映射对象 { "<组>==<值>": 值, default: 值 }
+  //   · 键只允许 "<组>==<值>" / "default"（其它键点名 400）
+  //   · 对象里的值仍按字段类型校验（复用 uiStoreValidateField → 与静态值同口径）
+  //   · 嵌套对象一律拒（值必须是静态值）；空对象也拒（至少一个键）
+  const UI_STORE_STYLE_COND = { bg: 1, fg: 1, color: 1, shadow: 1, opacity: 1 }
+  function uiStoreStyleCondKeyOk(k) {
+    if (k === 'default') return true
+    if (typeof k !== 'string' || !k || k.length > 200) return false
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(k)) return false
+    return /^[^=]+==[^=]+$/.test(k)
+  }
+  function uiStoreValidateStyleMap(type, key, value, p) {
+    const keys = Object.keys(value)
+    if (!keys.length) {
+      return uiStoreErr(key + ' 的状态映射对象不能是空对象（至少写一个 "<组>==<值>" 或 "default"）', p)
+    }
+    const out = {}
+    for (const k of keys) {
+      if (!uiStoreStyleCondKeyOk(k)) {
+        return uiStoreErr(key + ' 的状态键 "' + k + '" 不合法（只能是 "<组>==<值>" 或 "default"）', p + '.' + k)
+      }
+      const rv = value[k]
+      if (uiStorePlainObject(rv)) {
+        return uiStoreErr(key + '.' + k + ' 不能嵌套状态映射（值必须是静态值）', p + '.' + k)
+      }
+      if (rv === null || rv === undefined) {
+        return uiStoreErr(key + '.' + k + ' 不能为空（要删整个字段请把字段本身传 null）', p + '.' + k)
+      }
+      const vr = uiStoreValidateField(type, key, rv, p + '.' + k)
+      if (!vr.ok) return vr
+      if (vr.value === undefined) return uiStoreErr(key + '.' + k + ' 不能为空', p + '.' + k)
+      out[k] = vr.value
+    }
+    return { ok: true, value: out }
+  }
+
   function uiStoreValidateField(type, key, value, p) {
     const kind = UI_STORE_FIELD_KIND[key]
     if (kind === undefined) return uiStoreErr('字段 "' + key + '" 没有类型校验规则（白名单与类型表不同步）', p)
     if (kind === 'node') return { ok: true, value: value }
     // null/undefined = 删除该字段（与 v1 setProp 的 isBlank 语义一致）；'' 是合法字符串值
     if (value === null || value === undefined) return { ok: true, value: undefined }
+    // ★ v7（契约 §1）：五个样式字段可以写状态映射对象（静态值行为一个字节都不变）
+    if (uiStoreHas(UI_STORE_STYLE_COND, key) && uiStorePlainObject(value)) {
+      return uiStoreValidateStyleMap(type, key, value, p)
+    }
     if (kind === 'id') {
       if (!uiStoreNodeIdOk(value)) return uiStoreErr('节点 id 不合法（1–64 位字母/数字/下划线/减号/中文）', p)
       return { ok: true, value: value }
@@ -292,6 +516,80 @@
         return uiStoreErr(key + ' 必须是数字（收到：' + JSON.stringify(value) + '）', p)
       }
       return { ok: true, value: n }
+    }
+    // ★ v3：非负长度（borderWidth / thickness；0 合法 = 没有边框/线）
+    if (kind === 'length') {
+      let n = value
+      if (typeof n === 'string' && n.trim() !== '') n = Number(n)
+      if (typeof n !== 'number' || !isFinite(n)) {
+        return uiStoreErr(key + ' 必须是数字（收到：' + JSON.stringify(value) + '）', p)
+      }
+      if (n < 0) return uiStoreErr(key + ' 不能是负数（收到：' + JSON.stringify(value) + '）', p)
+      return { ok: true, value: n }
+    }
+    // ★ v3：正数（lineHeight：0 会让文字叠在一起）
+    if (kind === 'positive') {
+      let n = value
+      if (typeof n === 'string' && n.trim() !== '') n = Number(n)
+      if (typeof n !== 'number' || !isFinite(n)) {
+        return uiStoreErr(key + ' 必须是数字（收到：' + JSON.stringify(value) + '）', p)
+      }
+      if (n <= 0) return uiStoreErr(key + ' 必须大于 0（收到：' + JSON.stringify(value) + '）', p)
+      return { ok: true, value: n }
+    }
+    // ★ v6（docs/UI-V2-FIELDS-V6.md §1）：区间/形状字段
+    if (kind === 'opacity') {
+      let n = value
+      if (typeof n === 'string' && n.trim() !== '') n = Number(n)
+      if (typeof n !== 'number' || !isFinite(n)) {
+        return uiStoreErr(key + ' 必须是数字（收到：' + JSON.stringify(value) + '）', p)
+      }
+      if (n < 0 || n > 1) return uiStoreErr(key + ' 必须在 0–1 之间（收到：' + JSON.stringify(value) + '）', p)
+      return { ok: true, value: n }
+    }
+    if (kind === 'backdrop') {
+      let n = value
+      if (typeof n === 'string' && n.trim() !== '') n = Number(n)
+      if (typeof n !== 'number' || !isFinite(n)) {
+        return uiStoreErr(key + ' 必须是数字（收到：' + JSON.stringify(value) + '）', p)
+      }
+      if (n < 0) return uiStoreErr(key + ' 不能是负数（收到：' + JSON.stringify(value) + '）', p)
+      return { ok: true, value: n }
+    }
+    if (kind === 'hover' || kind === 'active') return uiStoreValidateFxObject(kind, value, p)
+    if (kind === 'gradient') return uiStoreValidateGradient(value, p)
+    // ★ v3：frame 的固定尺寸（8–4000 的整数；'380' 这种数字字符串归一成 number）
+    if (kind === 'frameSize') {
+      let n = value
+      if (typeof n === 'string' && n.trim() !== '') n = Number(n)
+      if (typeof n !== 'number' || !isFinite(n) || !Number.isInteger(n)) {
+        return uiStoreErr(key + ' 必须是整数（收到：' + JSON.stringify(value) + '）', p)
+      }
+      if (n < UI_STORE_FRAME_SIZE_MIN || n > UI_STORE_FRAME_SIZE_MAX) {
+        return uiStoreErr(key + ' 必须在 ' + UI_STORE_FRAME_SIZE_MIN + '–' + UI_STORE_FRAME_SIZE_MAX + ' 之间（收到：' + JSON.stringify(value) + '）', p)
+      }
+      return { ok: true, value: n }
+    }
+    // ★ v3：新枚举（shadow / writingMode / overflow）—— 非法值点名报错，不静默忽略 ✗
+    //   ★ v4（契约 §3）：shadow 另收数字别名 0 / 1 / 2 / 3（原样保留 number，渲染器映射）
+    if (uiStoreHas(UI_STORE_ENUMS, kind)) {
+      const list = UI_STORE_ENUMS[kind]
+      if (kind === 'shadow' && typeof value === 'number') {
+        if (!Number.isInteger(value) || value < 0 || value > 3) {
+          return uiStoreErr(key + ' 只能是 ' + list.join(' / ') + '，或数字 0 / 1 / 2 / 3（收到：' + JSON.stringify(value) + '）', p)
+        }
+        return { ok: true, value: value }
+      }
+      if (typeof value !== 'string' || list.indexOf(value) < 0) {
+        // ★ v6（契约 §1）：shadow 还收任意 CSS 阴影字符串（与渲染器口径一致）
+        if (kind === 'shadow' && typeof value === 'string' && uiStoreIsCustomShadow(value)) {
+          return { ok: true, value: value }
+        }
+        return uiStoreErr(key + ' 只能是 ' + list.join(' / ') + (kind === 'shadow'
+          ? '、数字 0 / 1 / 2 / 3，或任意 CSS 阴影字符串（如 "0 10px 30px rgba(40,80,110,.18)"）'
+          : '') + '（收到：' + JSON.stringify(value) + '）', p)
+      }
+      return { ok: true, value: value }
     }
     if (kind === 'boolean') {
       if (typeof value !== 'boolean') return uiStoreErr(key + ' 必须是布尔值（收到：' + JSON.stringify(value) + '）', p)
@@ -309,10 +607,21 @@
       }
       return { ok: true, value: value }
     }
-    if (kind === 'icon') {
-      if (typeof value !== 'string' || UI_STORE_ICONS.indexOf(value) < 0) {
-        return uiStoreErr('name 必须是内置图标名：' + UI_STORE_ICONS.join(' ') + '（收到：' + JSON.stringify(value) + '）', p)
+    if (kind === 'name') {
+      // ★ v3 / v6：`name` 这个键在两种控件里含义不同 ——
+      //   icon.name 是图标名（枚举，既有语义优先）；其它控件的 name 是图层名（自由文字）
+      if (type === 'icon') {
+        if (typeof value !== 'string' || UI_STORE_ICONS.indexOf(value) < 0) {
+          return uiStoreErr('name 必须是内置图标名：' + UI_STORE_ICONS.join(' ') + '（收到：' + JSON.stringify(value) + '）', p)
+        }
+        return { ok: true, value: value }
       }
+      if (typeof value !== 'string') return uiStoreErr('name 必须是字符串（收到：' + JSON.stringify(value) + '）', p)
+      if (!value) return uiStoreErr('name 不能是空字符串（要删掉请传 null）', p)
+      // ★ v6（契约 §2）：任何节点都能命名；非 frame 最多 40 字，frame 沿用 80（语义不变）
+      const max = type === 'frame' ? UI_STORE_NAME_MAX : UI_STORE_NODE_NAME_MAX
+      if (value.length > max) return uiStoreErr('name 太长（最多 ' + max + ' 个字符）', p)
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(value)) return uiStoreErr('name 不能包含控制字符', p)
       return { ok: true, value: value }
     }
     if (kind === 'items') {
@@ -345,8 +654,16 @@
         if (typeof value !== 'boolean') return uiStoreErr('switch 的 on 必须是布尔值（开关状态，收到：' + JSON.stringify(value) + '）', p)
         return { ok: true, value: value }
       }
-      if (!uiStorePlainObject(value)) return uiStoreErr('on 必须是事件对象，如 {click:"go:列表"}', p)
+      if (!uiStorePlainObject(value)) {
+        // v5（docs/UI-V2-INTERACTIONS-V5.md）：`on` 也接受**字符串**写法（老 spec 与新手写都常见）
+        if (typeof value === 'string') {
+          if (!value.trim()) return uiStoreErr('on 不能是空字符串（要么写动作，如 "go:列表"，要么写 {click:"…"}）', p)
+          return { ok: true, value: value }
+        }
+        return uiStoreErr('on 必须是事件对象（如 {click:"go:列表"}）或动作字符串（如 "go:列表"）', p)
+      }
       for (const k of Object.keys(value)) {
+        if (k !== 'click') return uiStoreErr('on 只认 click（目前支持的交互动作都在点击上；收到：' + JSON.stringify(k) + '）', p + '.' + k)
         if (typeof value[k] !== 'string') return uiStoreErr('on.' + k + ' 必须是字符串动作（收到：' + JSON.stringify(value[k]) + '）', p + '.' + k)
       }
       return { ok: true, value: value }
@@ -413,6 +730,41 @@
     }
     ids.sort()
     return ids
+  }
+
+  // ── 轻量版本指纹（面板自动刷新轮询用，2026-12-05）────────────────────
+  //   高频轮询必须便宜：只 statSync 取 mtimeMs + size，**绝不读取整页 JSON 内容**
+  //   （页文件可能几十 KB，1.5 秒读一遍项目会把磁盘/内存全拖垮）。
+  //   返回 "mtimeMs:size"；文件不存在返回 null。
+  function uiStoreStatRev(file) {
+    try {
+      const st = nodefs.statSync(file)
+      return String(st.mtimeMs) + ':' + String(st.size)
+    } catch (_) { return null }
+  }
+  // watch 的 page 参数既支持页 id 也支持页名；返回真实页 id，找不到返回 ''。
+  //   · 传 id（客户端永远走这条）→ 只看文件存在与否，零内容读取
+  //   · 传页名 → 只能逐个读页文件比对 name（只有按名查时才付这份代价）
+  function uiStoreResolvePageParam(projectName, page) {
+    const raw = typeof page === 'string' ? page.trim() : ''
+    if (!raw) return ''
+    if (uiStorePageIdOk(raw) && nodefs.existsSync(uiStorePageFile(projectName, raw))) return raw
+    for (const id of uiStorePageIds(projectName)) {
+      try {
+        const obj = JSON.parse(nodefs.readFileSync(uiStorePageFile(projectName, id), 'utf8'))
+        if (obj && obj.name === raw) return id
+      } catch (_) {}
+    }
+    return ''
+  }
+  // 所有页文件的 id + mtime + size 拼接串：页增删/改名/内容变化都会变（只 stat）
+  function uiStorePagesRev(projectName, ids) {
+    const parts = []
+    for (const id of ids) {
+      const rev = uiStoreStatRev(uiStorePageFile(projectName, id))
+      parts.push(id + '=' + (rev == null ? '' : rev))
+    }
+    return parts.join('|')
   }
 
   // order 里的先排；不在 order 里的排最后（按 id 字典序）—— 规范 §project.json
@@ -715,6 +1067,179 @@
     return '页面 副本 ' + uiStoreBase36(4)
   }
 
+  // ══ 补功能的实现（路由与 ui_* 工具共用同一份，避免两套逻辑各说各话）════════
+  //   这 5 个函数由 /project/rename、/project/delete、/page/rename、/page/delete、
+  //   /page/duplicate 路由和对应的 ui_* 工具共同调用；语义 / 错误 status / 落盘顺序
+  //   都保持原来的内联实现不变（回包仍由路由自己拼，字段与以前逐字一致）。
+
+  // 项目改名（/project/rename 与 ui_project_rename 工具共用）：
+  //   先校验（新名合法、目标目录没被占）再动盘；目录改名成功后 project.json 写失败
+  //   → 把目录名改回去，绝不留下「名字对不上」的项目。
+  //   重名 409 / 非法名 400 / 项目不存在 404 / 改成同名 = 无操作（不写盘、不留备份）。
+  function uiStoreRenameProject(project, name) {
+    const pr = uiStoreLoadProject(project)
+    if (!pr.ok) return pr
+    if (typeof name !== 'string') {
+      return { ok: false, status: 400, error: '缺 name 字段（应为新项目名，字符串）' }
+    }
+    const next = name.trim()
+    const badName = uiProjectNameError(next)
+    if (badName) return { ok: false, status: 400, error: badName }
+    if (next === project) {
+      // 改成同名 = 无操作：不写盘也不留备份（「点保存但没改」不该产生副作用）
+      return { ok: true, project: next, projectMeta: pr.project, rev: uiSaveRev(pr.text) }
+    }
+    const oldDir = pr.dir
+    const newDir = path.join(uiStoreRoot(), next)
+    if (!uiStoreInside(newDir)) return { ok: false, status: 400, error: '项目路径不合法' }
+    // Windows 大小写不敏感：只改大小写时 newDir 看起来「已存在」，要放行
+    const sameDir = path.resolve(oldDir).toLowerCase() === path.resolve(newDir).toLowerCase()
+    if (!sameDir && nodefs.existsSync(newDir)) return { ok: false, status: 409, error: '项目已存在' }
+    nodefs.renameSync(oldDir, newDir)
+    try {
+      pr.project.name = next
+      pr.project.updatedAt = uiStoreNow()
+      const w = uiStoreWriteProject(next, pr.project, pr.text)
+      return { ok: true, project: next, projectMeta: pr.project, rev: w.rev }
+    } catch (e) {
+      // 目录名改了、project.json 没写成 → 目录名改回去（旧内容还在，项目仍是可用的）
+      try { if (!nodefs.existsSync(oldDir) && nodefs.existsSync(newDir)) nodefs.renameSync(newDir, oldDir) } catch (_) {}
+      throw e
+    }
+  }
+
+  // 项目删除（/project/delete 与 ui_project_delete 工具共用）：
+  //   不硬删：整目录移进 ui-projects/.trash/<项目名>.<YYYYMMDD-HHmmss>[-n]/（同一秒删同名项目也不互相覆盖）。
+  //   /projects 只扫一级目录且跳过 . 开头的名字 → .trash 永远不会被当成项目（旧逻辑 ✓）。
+  function uiStoreDeleteProject(project) {
+    // 空 / 缺 project 一律 400：不猜「默认项目」这种目标（删错比报错糟）
+    if (typeof project !== 'string' || !project.trim()) {
+      return { ok: false, status: 400, error: '缺 project 字段（应为项目名；空值 / 默认项目不可删除）' }
+    }
+    const pr = uiStoreLoadProject(project)
+    if (!pr.ok) return pr
+    const trashRoot = path.join(uiStoreRoot(), UI_STORE_TRASH_DIR)
+    nodefs.mkdirSync(trashRoot, { recursive: true })
+    const stamp = uiStoreTrashStamp()
+    let target = path.join(trashRoot, project + '.' + stamp)
+    for (let n = 2; nodefs.existsSync(target) && n < 100; n++) {
+      target = path.join(trashRoot, project + '.' + stamp + '-' + n)
+    }
+    if (!uiStoreInside(target)) return { ok: false, status: 400, error: '回收站路径不合法' }
+    if (nodefs.existsSync(target)) {
+      return { ok: false, status: 500, error: '回收站里同名目录过多，未能移入（项目未动）' }
+    }
+    nodefs.renameSync(pr.dir, target)
+    // 给人看的相对路径（工作区视角，正斜杠）：ui-projects/.trash/<项目名>.<时间戳>
+    const rel = path.relative(path.dirname(path.resolve(uiStoreRoot())), target).split(path.sep).join('/')
+    return { ok: true, project: project, trashedTo: rel }
+  }
+
+  // 页面改名（/page/rename 与 ui_page_rename 工具共用）：
+  //   同项目内重名 409；只改 name / updatedAt，页面内容与 order 不动。
+  function uiStoreRenamePage(project, id, name) {
+    const pr = uiStoreLoadProject(project)
+    if (!pr.ok) return pr
+    const r = uiStoreReadPageAt(project, id)
+    if (!r.ok) return r
+    const badName = uiStorePageNameError(name)
+    if (badName) return { ok: false, status: 400, error: badName, path: 'name' }
+    const next = name.trim()
+    if (next !== r.page.name) {
+      const names = uiStorePageNames(project, pr.project)
+      if (names.indexOf(next) >= 0) return { ok: false, status: 409, error: '页面名称已存在' }
+    }
+    r.page.name = next
+    r.page.updatedAt = uiStoreNow()
+    const v = uiStoreValidatePage(r.page)
+    if (!v.ok) return { ok: false, status: 400, error: v.error, path: v.path }
+    const w = uiStoreWritePage(project, r.page, r.text)
+    uiStoreTouchProject(project)
+    return { ok: true, id: r.page.id, name: r.page.name, page: r.page, rev: w.rev, updatedAt: r.page.updatedAt }
+  }
+
+  // 页面删除（/page/delete 与 ui_page_delete 工具共用）：
+  //   删除前留一份 .backup 备份（误删能捞回来）→ 删文件 → 从 order 移除并写回 project.json。
+  function uiStoreDeletePage(project, id) {
+    const pr = uiStoreLoadProject(project)
+    if (!pr.ok) return pr
+    const r = uiStoreReadPageAt(project, id)
+    if (!r.ok) return r
+    // 删除前也留一份备份（误删能捞回来）
+    uiStoreBackupText(pr.dir, r.page.id, r.text)
+    nodefs.unlinkSync(r.file)
+    let projectRev = ''
+    try {
+      pr.project.order = pr.project.order.filter(function (pid) { return pid !== r.page.id })
+      pr.project.updatedAt = uiStoreNow()
+      projectRev = uiStoreWriteProject(project, pr.project, pr.text).rev
+    } catch (e) {
+      console.error('[collab-canvas] ui-v2 删除后写 project.json 失败（文件已删，order 里会残留一条无效 id）:', e && e.message)
+    }
+    return {
+      ok: true,
+      id: r.page.id,
+      name: r.page.name,
+      deleted: true,
+      rev: projectRev || null,
+      updatedAt: pr.project.updatedAt,
+    }
+  }
+
+  // 页面复制（/page/duplicate 与 ui_page_duplicate 工具共用）：
+  //   新 id（p- + 8 位 base36）/ 默认名 <原名> 副本 / createdAt = updatedAt = 现在；
+  //   内容走 JSON 深拷贝，之后改副本不影响原件；写盘前过严格 schema 校验。
+  //   orderIndex = 副本在写完后 order 里的位置（紧插在原页后面）。
+  function uiStoreDuplicatePage(project, id, name) {
+    const pr = uiStoreLoadProject(project)
+    if (!pr.ok) return pr
+    const r = uiStoreReadPageAt(project, id)
+    if (!r.ok) return r
+    const projectName = project
+    const names = uiStorePageNames(projectName, pr.project)
+    let next = ''
+    if (name !== undefined && name !== null) {
+      next = typeof name === 'string' ? name.trim() : ''
+      const badName = uiStorePageNameError(next)
+      if (badName) return { ok: false, status: 400, error: badName, path: 'name' }
+      if (names.indexOf(next) >= 0) return { ok: false, status: 409, error: '页面名称已存在' }
+    } else {
+      next = uiStoreCopyName(r.page.name, names)
+    }
+    const existing = new Set(uiStorePageIds(projectName))
+    let newId = ''
+    for (let n = 0; n < 100; n++) {
+      const cand = 'p-' + uiStoreBase36(8)
+      if (!existing.has(cand)) { newId = cand; break }
+    }
+    if (!newId) throw new Error('生成页面 id 失败（重试 100 次仍冲突）')
+    // 目标位置要用**写新页之前**的清单算（写完新页它会自己出现在末尾）
+    const before = uiStoreOrderedIds(projectName, pr.project)
+    const at = before.indexOf(r.page.id)
+    const insertAt = at < 0 ? before.length : at + 1
+    const now = uiStoreNow()
+    const copy = JSON.parse(JSON.stringify(r.page))   // 深拷贝：之后改副本不影响原件
+    copy.id = newId
+    copy.name = next
+    copy.createdAt = now
+    copy.updatedAt = now
+    const v = uiStoreValidatePage(copy)               // 写盘前严格校验（与 replace 同一条路）
+    if (!v.ok) return { ok: false, status: 400, error: v.error, path: v.path }
+    const w = uiStoreWritePage(projectName, copy, null)   // 新文件，没有旧内容可备份
+    try {
+      const order = before.slice()
+      order.splice(insertAt, 0, newId)
+      pr.project.order = order
+      pr.project.updatedAt = uiStoreNow()
+      uiStoreWriteProject(projectName, pr.project, pr.text)
+    } catch (e) {
+      // project.json 没写成 → 把刚写的新页删掉，别留下「清单里没有、文件却在」的孤儿页
+      try { nodefs.unlinkSync(w.file) } catch (_) {}
+      throw e
+    }
+    return { ok: true, page: copy, rev: w.rev, orderIndex: insertAt }
+  }
+
   function initUiStoreHttp(ctx, webServer) {
     function reg(suffix, method, fn) {
       ctx.effect(() => webServer.register({ kind: 'exact', path: UI_STORE_BASE + suffix, handler: async (req, res) => {
@@ -730,6 +1255,40 @@
     // ── 探活：客户端判断宿主是否已升级到 v2（不改任何状态）──
     reg('/ping', 'GET', async (req, res) => {
       httpJson(res, { ok: true, version: UI_STORE_VERSION })
+    })
+
+    // ── GET /watch?project=&page= → 轻量版本指纹（面板自动刷新轮询用）──
+    //   别的会话用 ui_* 工具改了设计稿 → 面板靠它发现"文件变了"并静默重拉。
+    //   · projectRev = project.json 的 mtimeMs+size
+    //   · pagesRev   = 所有 pages/*.json 的 id+mtimeMs+size（排序固定）
+    //   · pageRev    = 指定页的 mtimeMs+size；页不存在 → null（不是错误）
+    //   · order      = project.json 里的页面顺序；ids = pages 目录里实际存在的页
+    //   全部只 statSync，不读页内容；只读不写（不产生 .backup / 不改 updatedAt）。
+    //   缺 project → 400；项目不存在 → 404。
+    reg('/watch', 'GET', async (req, res) => {
+      const url = new URL(req.url, 'http://x')
+      const projectName = url.searchParams.get('project')
+      if (!projectName) {
+        httpError(res, 400, { ok: false, error: '缺 project 查询参数（应为项目名）' }); return
+      }
+      const pr = uiStoreLoadProject(projectName)
+      if (!pr.ok) { uiStoreSendErr(res, pr); return }
+      const ids = uiStorePageIds(projectName)
+      const pageParam = url.searchParams.get('page')
+      let pageRev = null
+      if (pageParam) {
+        const pageId = uiStoreResolvePageParam(projectName, pageParam)
+        if (pageId) pageRev = uiStoreStatRev(uiStorePageFile(projectName, pageId))
+      }
+      httpJson(res, {
+        ok: true,
+        project: projectName,
+        projectRev: uiStoreStatRev(pr.file),
+        pagesRev: uiStorePagesRev(projectName, ids),
+        pageRev: pageRev,
+        order: pr.project.order.slice(),
+        ids: ids,
+      })
     })
 
     // ── GET /projects → [{id,name,size,platform,pages,updatedAt}] ──
@@ -950,6 +1509,8 @@
       const specOk = {
         version: 1, id: 1, name: 1, size: 1, platform: 1, paper: 1,
         notes: 1, root: 1, createdAt: 1, updatedAt: 1,
+        // ★ v8（docs/UI-V2-FIELDS-V8.md §2）：整页替换要能带上页级初始状态
+        state: 1,
       }
       for (const key of Object.keys(spec)) {
         if (!uiStoreHas(specOk, key)) { httpError(res, 400, { ok: false, error: 'spec 里有未知页面字段 "' + key + '"', path: key }); return }
@@ -980,6 +1541,8 @@
         createdAt: r.page.createdAt,
         updatedAt: uiStoreNow(),
       }
+      // ★ v8（契约 §2）：spec 带了 state 就原样带进来（没带就不凭空补，老页面字节不变）
+      if (spec.state !== undefined) page.state = spec.state
       const v = uiStoreValidatePage(page)
       if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
       const w = uiStoreWritePage(body.project, page, r.text)
@@ -991,46 +1554,18 @@
     reg('/page/rename', 'POST', async (req, res) => {
       const body = await uiStoreReadBody(req, res)
       if (!body) return
-      const pr = uiStoreLoadProject(body.project)
-      if (!pr.ok) { uiStoreSendErr(res, pr); return }
-      const r = uiStoreReadPageAt(body.project, body.id)
+      const r = uiStoreRenamePage(body.project, body.id, body.name)
       if (!r.ok) { uiStoreSendErr(res, r); return }
-      const badName = uiStorePageNameError(body.name)
-      if (badName) { httpError(res, 400, { ok: false, error: badName, path: 'name' }); return }
-      const name = body.name.trim()
-      if (name !== r.page.name) {
-        const names = uiStorePageNames(body.project, pr.project)
-        if (names.indexOf(name) >= 0) { httpError(res, 409, { ok: false, error: '页面名称已存在' }); return }
-      }
-      r.page.name = name
-      r.page.updatedAt = uiStoreNow()
-      const v = uiStoreValidatePage(r.page)
-      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
-      const w = uiStoreWritePage(body.project, r.page, r.text)
-      uiStoreTouchProject(body.project)
-      httpJson(res, { ok: true, id: r.page.id, name: r.page.name, page: r.page, rev: w.rev, updatedAt: r.page.updatedAt })
+      httpJson(res, { ok: true, id: r.id, name: r.name, page: r.page, rev: r.rev, updatedAt: r.updatedAt })
     })
 
     // ── POST /page/delete {project,id} → 删文件 + 从 order 移除 ──
     reg('/page/delete', 'POST', async (req, res) => {
       const body = await uiStoreReadBody(req, res)
       if (!body) return
-      const pr = uiStoreLoadProject(body.project)
-      if (!pr.ok) { uiStoreSendErr(res, pr); return }
-      const r = uiStoreReadPageAt(body.project, body.id)
+      const r = uiStoreDeletePage(body.project, body.id)
       if (!r.ok) { uiStoreSendErr(res, r); return }
-      // 删除前也留一份备份（误删能捞回来）
-      uiStoreBackupText(pr.dir, r.page.id, r.text)
-      nodefs.unlinkSync(r.file)
-      let projectRev = ''
-      try {
-        pr.project.order = pr.project.order.filter(function (id) { return id !== r.page.id })
-        pr.project.updatedAt = uiStoreNow()
-        projectRev = uiStoreWriteProject(body.project, pr.project, pr.text).rev
-      } catch (e) {
-        console.error('[collab-canvas] ui-v2 删除后写 project.json 失败（文件已删，order 里会残留一条无效 id）:', e && e.message)
-      }
-      httpJson(res, { ok: true, id: r.page.id, deleted: true, rev: projectRev || null, updatedAt: pr.project.updatedAt })
+      httpJson(res, { ok: true, id: r.id, deleted: true, rev: r.rev, updatedAt: r.updatedAt })
     })
 
     // ── POST /page/reorder {project,order:[id…]} ──
@@ -1112,124 +1647,38 @@
 
     // ══ 补功能：项目重命名 / 项目删除（回收站）/ 页面复制 ═════════════════
     // ── POST /project/rename {project,name} → 改目录名 + project.json.name ──
-    //   先校验（新名合法、目标目录没被占）再动盘；目录改名成功后 project.json 写失败
-    //   → 把目录名改回去，绝不留下「名字对不上」的项目。
+    //   逻辑在 uiStoreRenameProject（ui_project_rename 工具共用同一份）：
+    //   先校验再动盘；目录改名后 project.json 写失败 → 目录名改回去，绝不留下「名字对不上」的项目。
     //   重名 409 / 非法名 400 / 项目不存在 404 / 改成同名 = 无操作（不写盘、不留备份）。
     reg('/project/rename', 'POST', async (req, res) => {
       const body = await uiStoreReadBody(req, res)
       if (!body) return
-      const pr = uiStoreLoadProject(body.project)
-      if (!pr.ok) { uiStoreSendErr(res, pr); return }
-      if (typeof body.name !== 'string') {
-        httpError(res, 400, { ok: false, error: '缺 name 字段（应为新项目名，字符串）' }); return
-      }
-      const name = body.name.trim()
-      const badName = uiProjectNameError(name)
-      if (badName) { httpError(res, 400, { ok: false, error: badName }); return }
-      if (name === body.project) {
-        // 改成同名 = 无操作：不写盘也不留备份（「点保存但没改」不该产生副作用）
-        httpJson(res, { ok: true, project: name, projectMeta: pr.project, rev: uiSaveRev(pr.text) })
-        return
-      }
-      const oldDir = pr.dir
-      const newDir = path.join(uiStoreRoot(), name)
-      if (!uiStoreInside(newDir)) { httpError(res, 400, { ok: false, error: '项目路径不合法' }); return }
-      // Windows 大小写不敏感：只改大小写时 newDir 看起来「已存在」，要放行
-      const sameDir = path.resolve(oldDir).toLowerCase() === path.resolve(newDir).toLowerCase()
-      if (!sameDir && nodefs.existsSync(newDir)) { httpError(res, 409, { ok: false, error: '项目已存在' }); return }
-      nodefs.renameSync(oldDir, newDir)
-      try {
-        pr.project.name = name
-        pr.project.updatedAt = uiStoreNow()
-        const w = uiStoreWriteProject(name, pr.project, pr.text)
-        httpJson(res, { ok: true, project: name, projectMeta: pr.project, rev: w.rev })
-      } catch (e) {
-        // 目录名改了、project.json 没写成 → 目录名改回去（旧内容还在，项目仍是可用的）
-        try { if (!nodefs.existsSync(oldDir) && nodefs.existsSync(newDir)) nodefs.renameSync(newDir, oldDir) } catch (_) {}
-        throw e
-      }
+      const r = uiStoreRenameProject(body.project, body.name)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      httpJson(res, { ok: true, project: r.project, projectMeta: r.projectMeta, rev: r.rev })
     })
 
     // ── POST /project/delete {project} → 不硬删：整目录移进 ui-projects/.trash/ ──
-    //   回收站路径：.trash/<项目名>.<YYYYMMDD-HHmmss>[-2]/（同一秒删同名项目也不互相覆盖）。
+    //   逻辑在 uiStoreDeleteProject（ui_project_delete 工具共用同一份）：
+    //   回收站路径 .trash/<项目名>.<YYYYMMDD-HHmmss>[-2]/（同一秒删同名项目也不互相覆盖）。
     //   /projects 只扫一级目录且跳过 . 开头的名字 → .trash 永远不会被当成项目（旧逻辑 ✓）。
     reg('/project/delete', 'POST', async (req, res) => {
       const body = await uiStoreReadBody(req, res)
       if (!body) return
-      // 空 / 缺 project 一律 400：不猜「默认项目」这种目标（删错比报错糟）
-      if (typeof body.project !== 'string' || !body.project.trim()) {
-        httpError(res, 400, { ok: false, error: '缺 project 字段（应为项目名；空值 / 默认项目不可删除）' }); return
-      }
-      const pr = uiStoreLoadProject(body.project)
-      if (!pr.ok) { uiStoreSendErr(res, pr); return }
-      const trashRoot = path.join(uiStoreRoot(), UI_STORE_TRASH_DIR)
-      nodefs.mkdirSync(trashRoot, { recursive: true })
-      const stamp = uiStoreTrashStamp()
-      let target = path.join(trashRoot, body.project + '.' + stamp)
-      for (let n = 2; nodefs.existsSync(target) && n < 100; n++) {
-        target = path.join(trashRoot, body.project + '.' + stamp + '-' + n)
-      }
-      if (!uiStoreInside(target)) { httpError(res, 400, { ok: false, error: '回收站路径不合法' }); return }
-      if (nodefs.existsSync(target)) {
-        httpError(res, 500, { ok: false, error: '回收站里同名目录过多，未能移入（项目未动）' }); return
-      }
-      nodefs.renameSync(pr.dir, target)
-      // 给人看的相对路径（工作区视角，正斜杠）：ui-projects/.trash/<项目名>.<时间戳>
-      const rel = path.relative(path.dirname(path.resolve(uiStoreRoot())), target).split(path.sep).join('/')
-      httpJson(res, { ok: true, project: body.project, trashedTo: rel })
+      const r = uiStoreDeleteProject(body.project)
+      if (!r.ok) { uiStoreSendErr(res, r); return }
+      httpJson(res, { ok: true, project: r.project, trashedTo: r.trashedTo })
     })
 
     // ── POST /page/duplicate {project,id,name?} → 深拷贝页面，插在原页后面 ──
+    //   逻辑在 uiStoreDuplicatePage（ui_page_duplicate 工具共用同一份）：
     //   新 id（p- + 8 位 base36）/ 默认名 <原名> 副本 / createdAt = updatedAt = 现在；
     //   内容走 JSON 深拷贝，之后改副本不影响原件；写盘前过严格 schema 校验。
     reg('/page/duplicate', 'POST', async (req, res) => {
       const body = await uiStoreReadBody(req, res)
       if (!body) return
-      const pr = uiStoreLoadProject(body.project)
-      if (!pr.ok) { uiStoreSendErr(res, pr); return }
-      const r = uiStoreReadPageAt(body.project, body.id)
+      const r = uiStoreDuplicatePage(body.project, body.id, body.name)
       if (!r.ok) { uiStoreSendErr(res, r); return }
-      const projectName = body.project
-      const names = uiStorePageNames(projectName, pr.project)
-      let name = ''
-      if (body.name !== undefined && body.name !== null) {
-        name = typeof body.name === 'string' ? body.name.trim() : ''
-        const badName = uiStorePageNameError(name)
-        if (badName) { httpError(res, 400, { ok: false, error: badName, path: 'name' }); return }
-        if (names.indexOf(name) >= 0) { httpError(res, 409, { ok: false, error: '页面名称已存在' }); return }
-      } else {
-        name = uiStoreCopyName(r.page.name, names)
-      }
-      const existing = new Set(uiStorePageIds(projectName))
-      let id = ''
-      for (let n = 0; n < 100; n++) {
-        const cand = 'p-' + uiStoreBase36(8)
-        if (!existing.has(cand)) { id = cand; break }
-      }
-      if (!id) throw new Error('生成页面 id 失败（重试 100 次仍冲突）')
-      // 目标位置要用**写新页之前**的清单算（写完新页它会自己出现在末尾）
-      const before = uiStoreOrderedIds(projectName, pr.project)
-      const at = before.indexOf(r.page.id)
-      const now = uiStoreNow()
-      const copy = JSON.parse(JSON.stringify(r.page))   // 深拷贝：之后改副本不影响原件
-      copy.id = id
-      copy.name = name
-      copy.createdAt = now
-      copy.updatedAt = now
-      const v = uiStoreValidatePage(copy)               // 写盘前严格校验（与 replace 同一条路）
-      if (!v.ok) { uiStoreSendErr(res, { status: 400, error: v.error, path: v.path }); return }
-      const w = uiStoreWritePage(projectName, copy, null)   // 新文件，没有旧内容可备份
-      try {
-        const order = before.slice()
-        order.splice(at < 0 ? order.length : at + 1, 0, id)
-        pr.project.order = order
-        pr.project.updatedAt = uiStoreNow()
-        uiStoreWriteProject(projectName, pr.project, pr.text)
-      } catch (e) {
-        // project.json 没写成 → 把刚写的新页删掉，别留下「清单里没有、文件却在」的孤儿页
-        try { nodefs.unlinkSync(w.file) } catch (_) {}
-        throw e
-      }
-      httpJson(res, { ok: true, page: copy, rev: w.rev })
+      httpJson(res, { ok: true, page: r.page, rev: r.rev })
     })
   }

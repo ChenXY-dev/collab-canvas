@@ -2,6 +2,14 @@
 # 2026-11-25 rewrite: previous version had 9 parse errors and never ran.
 #   - never assign to $pid / $args / $home (read-only automatic variables)
 #   - find port owner via netstat (works without extra permissions)
+#
+# 2026-12-05：加 -DelaySec（默认 180 秒）。
+#   原因：发版脚本一腾出定时器就动手，会把总监那一轮回复打断（踩过两次）。
+#   现在默认等 3 分钟 —— 足够让那一轮对话把话说完。
+#   想立刻重启：powershell -File tools/restart-dsh-web.ps1 -DelaySec 0
+param(
+  [int]$DelaySec = 180
+)
 $ErrorActionPreference = 'Continue'
 $log = Join-Path $env:TEMP 'ccv-restart-web.log'
 function W([string]$m) {
@@ -9,8 +17,8 @@ function W([string]$m) {
   try { $line | Out-File -Append -Encoding utf8 $log } catch { }
 }
 
-W '=== start ==='
-Start-Sleep -Seconds 45
+W ('=== start === (delay ' + $DelaySec + 's)')
+if ($DelaySec -gt 0) { Start-Sleep -Seconds $DelaySec }
 
 function Get-PortOwner([int]$port) {
   $result = @()

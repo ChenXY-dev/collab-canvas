@@ -3,8 +3,13 @@ try {
   const sp = ctx.get('systemPrompt')
   if (sp && typeof sp.section === 'function') {
     sp.section({
-      id: 'collab-canvas-usage',
-      title: '话布工具使用指南',
+      // ⚠️ DSH 0.3（0.3.0-rc.1）起，prompt section 的唯一标识字段叫 **name**。
+      //   0.2.x 时代我们用 id + title（当时能跑），0.3 的 assertDistinctSections 会读
+      //   section.name.length —— name 为 undefined 时直接抛
+      //   TypeError: Cannot read properties of undefined (reading 'length')，
+      //   表现是**每一轮 prompt 装配都失败**（「本轮运行失败」），插件一开就报错。
+      //   修法：只传 name（旧字段 0.3 不认，留着也没用）。
+      name: 'collab-canvas-usage',
       order: 200,
       text: [
         '用户提到"话布/画布/共创话布/canvas"时，使用 canvas_* 工具组操作话布，不要把长内容直接贴在聊天里。',

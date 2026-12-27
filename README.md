@@ -4,7 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![DSH Compatible](https://img.shields.io/badge/DSH-0.2.x-brightgreen)](https://github.com/deepseek-ai/deepseek-harness)
 
-> 面向 DeepSeek Harness（DSH）的**协作画布**插件：一块人和 AI 共写的 Markdown 文档面。
+> 面向 DeepSeek Harness（DSH）的**协作画布**插件，两半能力：
+> **话布文档** —— 一块人和 AI 共写的 Markdown 文档面；
+> **UI 话布** —— 一块 AI 可生成/修改、能点着试交互的**设计稿**（JSON，项目 → 页面）。
 
 ## 它解决什么问题
 
@@ -52,6 +54,44 @@
 | `canvas_delete` | 删除画布记录 |
 | `canvas_configure` | 固定画布存储根目录 |
 
+## UI 话布（设计稿）
+
+> 同一个插件里的第二半能力：不是文档，而是**设计稿**。数据是 JSON（**项目 → 页面**），
+> AI 可以直接生成/修改界面，浏览器里点着就能试交互。
+
+- **结构**：左栏「项目选择器 + 页面列表 + 图层树」，中栏画布，右栏属性面板
+- **布局**：任意节点可写绝对定位 `x` / `y` / `w` / `h`；`frame`（画板）可嵌套，一页并排多块画板
+- **视觉**：`bg`（纯色 / `linear-gradient` / `bgGradient` 对象）、`fg`、`radius`、`shadow`
+  （预设或任意 CSS）、`borderWidth`、`opacity`、`backdropBlur`（毛玻璃）、语义色
+  （`ink` / `secondary` / `muted` / `brand` / `danger` / `success` / `warning`）
+- **文字**：`fontSize` / `fontWeight`、`letterSpacing`、`lineHeight`、`writingMode: 'vertical-rl'`（竖排）、
+  `rotate`、`underline`（含颜色/粗细）
+- **交互**：`hover` / `active` 伪态；`group` / `value` / `when` 同页互斥切换；
+  动作 `go:` `back:` `select:组:值` `copy:文本` `toggle:` `show:` `hide:` `open:` / `close` `scroll:`
+- **条件样式**：`bg` / `fg` / `color` / `shadow` / `opacity` 可写状态映射
+  `{"conn==lan":"#ffffff","default":"#00000000"}` → 一套节点跟随组状态变化，不用每个状态复制一套
+- **编辑器**：选中即置顶、线框模式（按 `W`）、图层树悬停高亮 / 点击居中、
+  `Alt`+点击穿透选择、AI 改稿后 **1.5 秒自动刷新**（不用刷新整个 DSH）
+- **预览**：表头「▶ 预览」进入运行态（点按钮跳页/切换、开关可切、输入可打字），`Esc` 退出，
+  预览里的一切改动**只改 DOM**，不写回数据
+
+### 16 个 UI 工具（AI 用）
+
+| 类别 | 工具 |
+|------|------|
+| 项目 | `ui_projects` · `ui_project_create` · `ui_project_rename` · `ui_project_delete` |
+| 页面 | `ui_pages` · `ui_page_create` · `ui_page_read` · `ui_page_write` · `ui_page_rename` · `ui_page_delete` · `ui_page_duplicate` |
+| 节点 | `ui_nodes_add`（支持 `from` 克隆整棵子树）· `ui_node_update` · `ui_node_remove` |
+| 其它 | `ui_export`（json / html）· `ui_help` |
+
+> **先问 `ui_help`**：`ui_help({topic:'all'|'fields'|'actions'|'state'|'errors'})` 返回字段表、
+> 动作、状态、错误码。字段表由宿主真实白名单生成，不会和实现漂移。每个 `ui_*` 工具的
+> 描述里也写着「拿不准时先调 `ui_help`」。
+
+契约与速查（仓库内，不随 npm 包发布）：
+`docs/UI-V2-FIELDS-V7.md`（控件 × 字段总表）· `docs/UI-V2-INTERACTIONS-V5.md`（交互）·
+`docs/UI-CHEATSHEET.md`（与 `ui_help` 输出逐字一致）。
+
 ## 安装
 
 ```bash
@@ -73,17 +113,30 @@ dsh web
 
 ## 数据存放
 
+**话布文档**（Markdown）：
+
 ```
 <存储根>/
 ├── .canvases.json      # 画布元信息（id、标题、关联文件、版本）
 ├── <标题>.md           # 画布正文，普通 Markdown 文件
 ├── .sessions/          # 会话级清单（运行时状态）
+├── .trash/             # 删除的文档（可恢复 / 永久删除）
 └── attachments/        # 画布里粘贴/拖入的图片
 ```
 
 存储根默认取当前会话工作区；用 `canvas_configure` 可固定到别处，重启后仍生效。
 
-> `canvas-docs/`、`uploads/` 属于**使用中产生的个人内容**，已列入 `.gitignore`，不进本仓库。
+**UI 话布**（JSON，固定在工作区的 `ui-projects/`）：
+
+```
+ui-projects/
+├── <项目>/project.json            # 项目元信息（尺寸、平台、页面顺序）
+├── <项目>/pages/<page-id>.json    # 每页一个 spec 文件
+├── <项目>/.backup/                # 每次写入前留 5 份备份
+└── .trash/                        # 删除的项目/页面
+```
+
+> `canvas-docs/`、`ui-projects/`、`uploads/` 属于**使用中产生的个人内容**，已列入 `.gitignore`，不进本仓库。
 
 ## 架构
 
@@ -91,8 +144,8 @@ dsh web
 
 | 平面 | 文件 | 职责 |
 |------|------|------|
-| **Host**（DSH Node 进程） | `dist/host.js` | 注册 9 个工具、HTTP 端点（`/api/canvas/*`）、画布状态与持久化、编辑器脚本 |
-| **Client**（浏览器页面） | `lib/client.js` | 注入编辑器 UI、划词栏、右键/长按菜单、与 Host 的 RPC |
+| **Host**（DSH Node 进程） | `dist/host.js` | 注册 9 个 `canvas_*` + 16 个 `ui_*` 工具、HTTP 端点（`/api/canvas/*` 文档侧、`/api/canvas/ui/*` UI 话布侧）、状态与持久化、编辑器脚本 |
+| **Client**（浏览器页面） | `lib/client.js` | 注入编辑器 UI、划词栏、右键/长按菜单、UI 话布面板（渲染器 `lib/ui/ui-canvas.js` + 视图 `lib/ui/ui-view2.js`）、与 Host 的 RPC |
 
 - `dist/host.js` 由 `src/features/doc-canvas/*.js` 构建（`node tools/build.js`）
 - `lib/client.js` 由 `src/client/editor-panel.js` 同步而来（客户端为保证运行时不引入打包器，采用直接拼装）

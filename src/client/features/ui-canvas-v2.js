@@ -49,11 +49,18 @@
     //    · 任何错误都要在界面上看得见（红条 + 重试），绝不只在 console 里咽掉
     // ══════════════════════════════════════════════════════════════════
 
-    var EXPECT_VIEW2_VERSION = 'v2-2026-11-30'
+var EXPECT_VIEW2_VERSION = 'v2-2026-12-15'
     var UI2_API_BASE = '/api/canvas/ui/v2'
     var UI2_RENDERER_URL = '/api/canvas/ui/ui-canvas.js'
     var UI2_VIEW_URL = '/api/canvas/ui/ui-view2.js'
     var UI2_SAVE_DEBOUNCE_MS = 300
+    // 自动感知（2026-12-05）：面板可见时轮询 /v2/watch 轻量指纹
+    //   · 正常 1.5 秒一轮；连续失败 3 次 → 降级 5 秒，成功后回到 1.5 秒
+    //   · 宿主只 stat 文件（mtime+size），不读整页 JSON → 高频轮询也很便宜
+    var UI2_WATCH_MS = 1500
+    var UI2_WATCH_SLOW_MS = 5000
+    var UI2_WATCH_MAX_FAILS = 3
+    var UI2_WATCH_TOAST_MS = 2000
     // 交互面板数据源（2026-11-30）：整项目整页 spec 的缓存/加载策略
     var UI2_SPEC_CHUNK = 200        // 单批并发上限：≤200 页直接并发，更多分片拉
     var UI2_SPEC_EAGER_MAX = 24     // ≤24 页等 spec 齐了再 mount（面板一开就列全）
@@ -390,6 +397,10 @@
       var lastSavedAt = null
       var lastError = ''
       var revs = {}
+      // ★ P0 修复（2026-12-10，数据丢失）：specRev =「视图当前显示的内容」来自哪个 rev。
+      //   写盘 baseRev 必须用它；revs 是"最新已知 rev"，会被 /pages 列表提前刷新 ——
+      //   用它当 baseRev 会在「列表已新、内容还没拉到」的窗口里放行旧 spec，覆盖掉 AI 新加的节点。
+      var specRevs = {}
       var stats = { patches: 0, replaces: 0, conflicts: 0, failures: 0 }
       var dead = false
 
@@ -398,6 +409,8 @@
       }
       function revOf(key) { var v = revs[key]; return v == null ? '' : String(v) }
       function setRev(key, rev) { if (rev != null && rev !== '') revs[key] = String(rev) }
+      function specRevOf(key) { var v = specRevs[key]; return v == null ? '' : String(v) }
+      function setSpecRev(key, rev) { if (rev != null && rev !== '') specRevs[key] = String(rev) }
       function count() {
         var n = 0
         for (var k in entries) if (Object.prototype.hasOwnProperty.call(entries, k)) n += entries[k].changes
@@ -484,7 +497,8 @@
         var body = { project: snapshot.project, id: snapshot.id }
         if (kind === 'replace') body.spec = snapshot.spec
         else body.ops = snapshot.ops
-        var baseRev = revOf(key)
+        // ★ P0：baseRev 必须绑定「视图内容版本」，不能用最新已知 rev
+        var baseRev = specRevOf(key)
         if (baseRev) body.baseRev = baseRev
         inflight = snapshot
         if (kind === 'replace') stats.replaces++
@@ -493,6 +507,7 @@
         Promise.resolve().then(function () { return post(body) }).then(function (res) {
           inflight = null
           if (res && res.rev != null) setRev(key, res.rev)
+          if (res && res.rev != null) setSpecRev(key, res.rev)
           lastSavedAt = now()
           lastError = ''
           if (failed && failed.key === key) failed = null
@@ -512,6 +527,7 @@
           else stats.failures++
           if (err.conflict && err.data && err.data.current && err.data.current.rev != null) {
             setRev(key, err.data.current.rev)
+            setSpecRev(key, err.data.current.rev)
           }
           dropEntry(key)
           emit()
@@ -574,6 +590,8 @@
       return {
         keyOf: keyOf,
         revOf: revOf,
+        specRevOf: specRevOf,
+        setSpecRev: setSpecRev,
         setRev: setRev,
         pushPatch: pushPatch,
         pushReplace: pushReplace,
@@ -616,7 +634,7 @@
 
     // ── 界面样式（全部内联；不吃 ui-view2 的 class，避免互相影响）────────
     var UI2_STYLE = {
-      root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%' },
+      root: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%' },
       status: {
         flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: '8px',
         padding: '6px 10px', borderBottom: '1px solid rgba(127,127,127,.18)',
@@ -667,6 +685,13 @@
         flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap',
         padding: '7px 10px', background: 'rgba(217,119,6,.10)',
         borderBottom: '2px solid #d97706', color: '#92400e', font: '12px/1.6 system-ui,sans-serif',
+      },
+      // 自动刷新成功的轻量提示（右下角小浮层，2 秒自己消失；不挡操作）
+      watchToast: {
+        position: 'absolute', right: '16px', bottom: '16px', zIndex: '80',
+        padding: '6px 12px', borderRadius: '999px', pointerEvents: 'none',
+        background: 'rgba(16,24,40,.82)', color: '#fff',
+        font: '12px/1.5 system-ui,sans-serif', boxShadow: '0 6px 18px rgba(16,24,40,.24)',
       },
       error: {
         flex: '0 0 auto', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap',
@@ -965,6 +990,7 @@
         viewDirty: false,
         error: '',                   // 常驻错误条（操作/保存失败）
         notice: '',                  // 顶部提示（409）
+        watchToast: '',              // 自动同步成功的轻量提示（2 秒自清）
         conflict: null,
         form: ccvUi2InitialForm(),
         projUI: { menu: false, rename: false, del: false, name: '', err: '' },
@@ -996,6 +1022,16 @@
         lastState: null,       // 最近一次已提交的 state（异步链路里用）
         specCache: {},         // 交互面板数据源：project → { pageId: 整页 spec }
         specInflight: null,    // { project, promise }：同一项目同时只跑一批整页 spec 拉取
+        // ── 自动感知（轮询 /v2/watch）状态 ──
+        watchTimer: null,      // 当前轮询 setTimeout；null = 没排
+        watchLast: null,       // 上次已消化的指纹（null = 还没建基线）
+        watchPending: null,    // 检测到变化但队列忙 → 等空闲再刷
+        watchBusy: false,      // watch 请求在飞（防止叠请求）
+        watchRefreshing: false,// 静默重拉在跑（期间跳过轮询刷新）
+        watchFails: 0,         // 连续失败次数（≥3 降级 5 秒）
+        watchIgnorePage: false,// 下一次 pageRev 变化是本端刚写盘的回声 → 只更新基线
+        watchVis: null,        // visibilitychange 监听函数（卸载要摘）
+        watchToastTimer: null, // toast 自动消失定时器
       }
     }
 
@@ -1049,6 +1085,221 @@
           if (typeof window !== 'undefined' && window && window.document) return window.document
         } catch (_) {}
         return null
+      }
+
+      // ── 自动感知 AI 改动：轮询 /v2/watch 轻量指纹（2026-12-05）─────────
+      //   问题：别的会话用 ui_* 工具改了设计稿，面板必须刷新整个 DSH 页面才看得到。
+      //   做法：面板可见时每 1.5 秒拉一次 watch（宿主只 stat 文件，不读整页 JSON），
+      //         指纹变了就静默重拉，全程不弹确认框、不打断当前页。
+      //   三条刷新策略：
+      //     · pageRev 变          → 静默重拉当前页（走 loadPage+view.refresh，保留缩放/滚动）
+      //     · pagesRev / order 变 → 重拉页面列表；当前页被删 → 自动选第一页
+      //     · projectRev 变       → 先刷新项目信息，再重拉页面列表
+      //   不覆盖正在输入的内容：写队列有未保存改动 / 输入框聚焦 → 记 pending，
+      //     等队列空闲（queue.onState）再补一次，刷新成功后 toast「已同步 AI 的改动」。
+      //   不泄漏定时器：卸载 / 切项目 / 标签页隐藏都会 clearTimeout。
+      function watchVisible() {
+        try {
+          var d = docOf()
+          var v = d ? d.visibilityState : null
+          return v !== 'hidden'   // 没有 visibilityState 的环境（测试桩/老浏览器）按可见处理
+        } catch (_) { return true }
+      }
+      function watchSnap(res, project, pageId) {
+        return {
+          project: String(project == null ? '' : project),
+          pageId: String(pageId == null ? '' : pageId),
+          projectRev: (res && res.projectRev != null) ? String(res.projectRev) : '',
+          pagesRev: (res && res.pagesRev != null) ? String(res.pagesRev) : '',
+          pageRev: (res && res.pageRev != null) ? String(res.pageRev) : '',
+          order: (res && Array.isArray(res.order)) ? res.order.slice() : [],
+          ids: (res && Array.isArray(res.ids)) ? res.ids.slice() : [],
+        }
+      }
+      function watchDiff(a, b) {
+        return {
+          project: a.projectRev !== b.projectRev,
+          pages: a.pagesRev !== b.pagesRev || JSON.stringify(a.ids) !== JSON.stringify(b.ids),
+          order: JSON.stringify(a.order) !== JSON.stringify(b.order),
+          page: a.pageRev !== b.pageRev,
+        }
+      }
+      function stopWatch() {
+        if (C.watchTimer != null) {
+          try { window.clearTimeout(C.watchTimer) } catch (_) {}
+          C.watchTimer = null
+        }
+      }
+      function scheduleWatch(ms) {
+        if (C.dead) return
+        stopWatch()
+        var wait = (ms == null)
+          ? (C.watchFails >= UI2_WATCH_MAX_FAILS ? UI2_WATCH_SLOW_MS : UI2_WATCH_MS)
+          : Math.max(0, Number(ms) || 0)
+        C.watchTimer = window.setTimeout(function () { C.watchTimer = null; watchTick() }, wait)
+      }
+      function startWatch(delay) {
+        if (C.dead) return
+        if (!watchVisible()) { stopWatch(); return }
+        scheduleWatch(delay == null ? 0 : delay)
+      }
+      function resetWatch() {
+        stopWatch()
+        C.watchLast = null
+        C.watchPending = null
+        C.watchIgnorePage = false
+        C.watchFails = 0
+      }
+      function queueUnsaved() {
+        if (!C.queue) return 0
+        try {
+          var qs = C.queue.state()
+          return (qs && Number(qs.unsaved) > 0) ? Number(qs.unsaved) : 0
+        } catch (_) { return 0 }
+      }
+      // 只有「焦点在 UI 话布面板里」才算正在编辑：用户在聊天框/别处输入时，
+      //   面板照样该自动刷新（全局 activeElement 一律当忙会让 AI 改动永远进不来）
+      function insidePanel(ae) {
+        var host = box.current
+        var slot = C.projSlot
+        var node = ae
+        for (var i = 0; node && i < 200; i++) {
+          if (node === host || node === slot) return true
+          node = node.parentNode || null
+        }
+        return false
+      }
+      function inputFocused() {
+        try {
+          var d = docOf()
+          var ae = d && d.activeElement
+          if (!ae) return false
+          if (!insidePanel(ae)) return false
+          if (ae.isContentEditable) return true
+          var tag = String(ae.tagName || '').toUpperCase()
+          return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+        } catch (_) { return false }
+      }
+      function watchBusy() { return queueUnsaved() > 0 || inputFocused() }
+
+      function toastAutoSync() {
+        upd({ watchToast: '已同步 AI 的改动' })
+        if (C.watchToastTimer != null) {
+          try { window.clearTimeout(C.watchToastTimer) } catch (_) {}
+        }
+        C.watchToastTimer = window.setTimeout(function () {
+          C.watchToastTimer = null
+          if (!C.dead) upd({ watchToast: '' })
+        }, UI2_WATCH_TOAST_MS)
+      }
+
+      // 项目属性/尺寸被改 → 只刷新项目信息，不重选项目（否则会清空当前页/重建视图）
+      function refreshProjectInfo(project) {
+        return ccvUi2GetJson(UI2_API_BASE + '/projects').then(function (res) {
+          if (C.dead || C.project !== project) return
+          var list = (res && res.projects) || []
+          C.projects = list
+          var info = C.projectInfo || { name: project, size: [400, 900], platform: 'web' }
+          for (var i = 0; i < list.length; i++) {
+            var p = list[i]
+            if (p && p.name === project) {
+              info = {
+                name: project,
+                size: ccvUi2SizeOk(p.size) ? [Number(p.size[0]), Number(p.size[1])] : info.size,
+                platform: (UI2_PLATFORMS.indexOf(p.platform) >= 0) ? p.platform : info.platform,
+              }
+              break
+            }
+          }
+          C.projectInfo = info
+          upd({ projects: list, projectInfo: info })
+        })
+      }
+
+      // 把「检测到但还没刷」的变化落地；完成后更新基线并 toast。
+      //   刷新失败 → 不更新基线，下一轮轮询会再试（不静默丢）。
+      function applyWatchPending() {
+        var p = C.watchPending
+        if (!p || C.dead || C.watchRefreshing) return
+        if (watchBusy()) return
+        if (C.project !== p.project || String(C.pageId) !== String(p.pageId)) { C.watchPending = null; return }
+        C.watchPending = null
+        C.watchRefreshing = true
+        var done = function (ok) {
+          C.watchRefreshing = false
+          if (C.dead || C.project !== p.project) return
+          if (ok === false) return
+          C.watchLast = p.snap
+          toastAutoSync()
+          if (p.ch.pages || p.ch.order || p.ch.project) warmProjectSpecs(p.project)
+        }
+        var work
+        if (p.ch.pages || p.ch.order || p.ch.project) {
+          work = (p.ch.project ? refreshProjectInfo(p.project) : Promise.resolve()).then(function () {
+            if (C.dead || C.project !== p.project) return null
+            // keepPage：当前页还在就用 view.refresh（保留缩放/滚动）；被删则 loadPage 选第一页
+            return loadPages({ select: C.pageId || '', keepPage: true })
+          })
+        } else if (p.ch.page) {
+          work = C.pageId ? loadPage(C.pageId, { refresh: true }) : loadPage(p.pageId)
+        } else {
+          work = Promise.resolve()
+        }
+        Promise.resolve(work).then(function () { done(true) }, function (e) {
+          ccvUi2Log('自动刷新失败（下一轮重试）：' + ((e && e.message) || e))
+          done(false)
+        })
+      }
+
+      // 消化一次 watch 回包：建基线 / 只更新基线 / 记 pending 或立刻刷新
+      function handleWatch(res, project, pageId) {
+        var snap = watchSnap(res, project, pageId)
+        var last = C.watchLast
+        if (!last || last.project !== project || last.pageId !== pageId) {
+          C.watchLast = snap
+          C.watchIgnorePage = false
+          return
+        }
+        var ch = watchDiff(last, snap)
+        if (!ch.project && !ch.pages && !ch.order && !ch.page) return
+        // 自己刚写盘的回声：只有 pageRev 变 → 记下新基线，绝不重拉（不然每次保存完白刷一次）
+        if (C.watchIgnorePage && !ch.project && !ch.pages && !ch.order && ch.page) {
+          C.watchLast = snap
+          C.watchIgnorePage = false
+          return
+        }
+        C.watchIgnorePage = false
+        C.watchPending = { project: project, pageId: pageId, snap: snap, ch: ch }
+        if (watchBusy()) return   // 等队列空闲（queue.onState）再补
+        applyWatchPending()
+      }
+
+      function watchTick() {
+        if (C.dead) return
+        if (!C.project) { scheduleWatch(); return }
+        if (!watchVisible()) return   // 隐藏期间不轮询；恢复可见时 visibilitychange 立即拉一次
+        if (C.watchBusy || C.watchRefreshing) { scheduleWatch(); return }
+        if (!C.queue) { scheduleWatch(); return }   // 模块还没加载完，等下一轮
+        var project = C.project
+        var pageId = C.pageId
+        C.watchBusy = true
+        var url = UI2_API_BASE + '/watch?project=' + encodeURIComponent(project)
+        if (pageId) url += '&page=' + encodeURIComponent(pageId)
+        ccvUi2GetJson(url).then(function (res) {
+          C.watchBusy = false
+          if (C.dead || C.project !== project) return
+          C.watchFails = 0
+          handleWatch(res, project, pageId)
+          scheduleWatch()   // 恢复回 1.5 秒
+        }, function (e) {
+          C.watchBusy = false
+          if (C.dead || C.project !== project) return
+          C.watchFails++
+          // 静默跳过本轮（不弹红条、不 console.warn 刷屏）；
+          // 连续失败 3 次以上自动降级成 5 秒一次，成功后 scheduleWatch() 回到 1.5 秒
+          ccvUi2Log('watch 轮询失败（第 ' + C.watchFails + ' 次）：' + ((e && e.message) || e))
+          scheduleWatch()
+        })
       }
 
       // ── 项目条：画进视图表头左侧的槽（renderProjectBar 交出来的那个元素）──
@@ -1179,6 +1430,10 @@
       }
 
       // ── 模块加载（先渲染器、后 v2 视图；版本不符给可读错误）──
+      //   两个模块都带同一个版本参数 v=EXPECT_VIEW2_VERSION：
+      //   2026-12-05 主人报「渲染层没实现 x/y」实为浏览器缓存了旧 renderer ——
+      //   渲染器 URL 以前不带 v=（视图带了），老浏览器 fetch 命中内存缓存继续用旧 ui-canvas.js。
+      //   带 v= 后发版换版本号 → URL 变 → 浏览器一定重新拉新渲染器。
       function loadModule(url, ver) {
         return ccvUi2Fetch(ccvUi2AssetUrl(url, ver), { cache: 'no-store' }).then(function (r) {
           if (!r || !r.ok) throw new Error(url + ' → HTTP ' + (r && r.status))
@@ -1192,7 +1447,7 @@
       }
       function loadStack() {
         return Promise.all([
-          loadModule(UI2_RENDERER_URL, ''),
+          loadModule(UI2_RENDERER_URL, EXPECT_VIEW2_VERSION),
           loadModule(UI2_VIEW_URL, EXPECT_VIEW2_VERSION),
         ]).then(function (arr) {
           execModule(arr[0], '渲染器 ui-canvas.js ')
@@ -1398,6 +1653,7 @@
         if (C.project && C.project !== name && C.queue) {
           try { C.queue.flush() } catch (_) {}
         }
+        resetWatch()   // 切项目：先停旧定时器 + 清基线，页面列表拉完再重启
         var info = { name: name, size: [400, 900], platform: 'web' }
         var list = C.projects || []
         for (var i = 0; i < list.length; i++) {
@@ -1420,7 +1676,10 @@
           error: '', notice: '', conflict: null, form: ccvUi2InitialForm(),
           projUI: { menu: false, rename: false, del: false, name: '', err: '' },
         })
-        return loadPages({ select: C.lastPage[name] || '' })
+        return loadPages({ select: C.lastPage[name] || '' }).then(function (r) {
+          if (!C.dead) startWatch(0)
+          return r
+        })
       }
 
       function loadPages(opts) {
@@ -1454,7 +1713,9 @@
             upd({ phase: 'empty', pages: pages })
             return null
           }
-          return loadPage(found)
+          // keepPage（自动刷新 watch 用）：当前页还在 → 走 view.refresh，保住缩放/滚动；
+          //   当前页被别处删了 → found 已是第一页，loadPage 重新挂载（符合"自动选第一页"）
+          return loadPage(found, (opts.keepPage === true && found === want) ? { refresh: true } : undefined)
         })
       }
 
@@ -1473,7 +1734,11 @@
           C.pageId = page.id
           C.lastPage[project] = page.id
           C.conflict = null
-          if (C.queue && res.rev != null) C.queue.setRev(C.queue.keyOf(project, page.id), res.rev)
+          if (C.queue && res.rev != null) {
+            C.queue.setRev(C.queue.keyOf(project, page.id), res.rev)
+            // ★ P0：页面内容刚拉过 → 视图所示内容就是这个 rev
+            C.queue.setSpecRev(C.queue.keyOf(project, page.id), res.rev)
+          }
           rememberSpec(project, page)   // 当前页也进整页缓存（交互面板要含当前页）
           upd({
             phase: 'ready', pageId: page.id,
@@ -1822,7 +2087,7 @@
         ccvUi2Log('保存冲突 409：' + id + '（外部 rev ' + (c.current && c.current.rev) + '）')
         C.conflict = { project: project, id: id, kind: c.kind, ops: c.ops || [], spec: c.spec || null }
         upd({
-          notice: '这一页已被别处改动，已刷新',
+          notice: '页面已被 AI 修改，已刷新；你的这次改动未写入，请重做一次',
           conflict: { project: project, id: id, kind: c.kind, ops: c.ops || [], spec: c.spec || null },
           busy: true,
         })
@@ -1834,7 +2099,10 @@
           if (!page) throw new Error('宿主没有返回最新页面')
           C.page = page
           rememberSpec(project, page)   // 409 之后拉到的最新页也更新缓存（面板别列旧动作）
-          if (C.queue && res.rev != null) C.queue.setRev(C.queue.keyOf(project, id), res.rev)
+          if (C.queue && res.rev != null) {
+            C.queue.setRev(C.queue.keyOf(project, id), res.rev)
+            C.queue.setSpecRev(C.queue.keyOf(project, id), res.rev)
+          }
           var folded = ccvUi2FoldPage(page, C.projectInfo)
           C.pageFolded = folded
           if (C.handle) {
@@ -2141,6 +2409,12 @@
               '可以先在右上角刷新页面；一直失败说明宿主没升级到 v2 数据层（/api/canvas/ui/v2/ping）。')
           ))
         }
+        // 自动同步成功的轻量提示（2 秒自己消失，不挡操作）
+        if (s.watchToast) {
+          kids.push(h('div', {
+            key: 'watchToast', 'data-ccv-v2-watch-toast': '', style: UI2_STYLE.watchToast,
+          }, s.watchToast))
+        }
         // ⚠️ 视图宿主**任何 phase 都必须留在树上**（v1 出过"宿主被摘掉 → 画布永远空白"）
         kids.push(h('div', { key: 'host', ref: box, 'data-ccv-v2-host': '', style: UI2_STYLE.host }))
         return h('div', { 'data-ccv-v2': '', style: UI2_STYLE.root }, kids)
@@ -2149,6 +2423,16 @@
       // ── 生命周期 ──
       function boot() {
         C.dead = false
+        // 自动感知：标签页隐藏 → 停轮询；恢复可见 → 立即补拉一次并继续
+        C.watchVis = function () {
+          if (C.dead) return
+          if (watchVisible()) startWatch(0)
+          else stopWatch()
+        }
+        try {
+          var wd = docOf()
+          if (wd && typeof wd.addEventListener === 'function') wd.addEventListener('visibilitychange', C.watchVis)
+        } catch (_) {}
         C.guard = ccvUi2MakeUnloadGuard(window, function () {
           var qs = C.queue ? C.queue.state() : null
           return !!C.viewDirty || !!(qs && (qs.status === 'saving' || qs.status === 'dirty' || qs.unsaved > 0))
@@ -2168,7 +2452,16 @@
               //   否则表头圆点保存成功后还一直显示「未保存」（旧的 status 行同病）
               var savedClean = !!(s && s.status === 'saved' && !(Number(s.unsaved) > 0))
               if (savedClean) C.viewDirty = false
+              // 本端刚写盘成功 → 下一次 pageRev 变化是"自己的回声"：只更新基线，
+              //   不当成 AI 的改动重拉（否则每保存一次就白刷一次视图）
+              var wrote = Number(s && s.stats && ((s.stats.patches || 0) + (s.stats.replaces || 0))) || 0
+              if (savedClean && wrote > (C.watchWriteCount || 0)) {
+                C.watchWriteCount = wrote
+                C.watchIgnorePage = true
+              }
               upd(savedClean ? { save: s, viewDirty: false } : { save: s })
+              // 队列从 busy 回到 idle → 把「等队列空闲」的自动刷新补上（任务书⑦）
+              if (savedClean && C.watchPending) applyWatchPending()
               if (C.guard) {
                 try { C.guard.sync() } catch (_) {}
               }
@@ -2182,6 +2475,7 @@
           return loadProjects()
         }).then(function () {
           if (C.dead) return
+          startWatch(0)   // 首轮 watch 建立指纹基线（发现变化后下一轮才重拉）
           if (C.guard) {
             try { C.guard.sync() } catch (_) {}
           }
@@ -2193,6 +2487,21 @@
 
       function cleanup() {
         C.dead = true
+        // 自动感知的定时器/监听一律在卸载时清掉（不能泄漏 setTimeout）
+        stopWatch()
+        C.watchPending = null
+        C.watchRefreshing = false
+        if (C.watchToastTimer != null) {
+          try { window.clearTimeout(C.watchToastTimer) } catch (_) {}
+          C.watchToastTimer = null
+        }
+        try {
+          var wd = docOf()
+          if (C.watchVis && wd && typeof wd.removeEventListener === 'function') {
+            wd.removeEventListener('visibilitychange', C.watchVis)
+          }
+        } catch (_) {}
+        C.watchVis = null
         try {
           if (C.queue) {
             C.queue.flush()
